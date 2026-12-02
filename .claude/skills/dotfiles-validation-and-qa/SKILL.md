@@ -85,8 +85,8 @@ non-zero on any failure. `bin/dotfiles-tests` (bash, added 2026-07-02, commit
   syntax gate (`zsh -n` over `zsh/*.zsh` and `zsh/scripts/*.zsh`), bash syntax
   gate (`bash -n` over bootstrap/install/bin/hook scripts), python syntax gate
   (`py_compile` over `claude/hooks/*.py codex/hooks/*.py`), then
-  `bash bin/dotfiles-tests`. CI is Linux-only (`ubuntu-latest`); nothing
-  exercises the macOS-only paths.
+  `bash bin/dotfiles-tests`. CI is Linux-only (`ubuntu-latest`); only
+  stubbed `install/install.test.sh` cases exercise `defaults.sh`; other macOS-only paths are untested.
 
 ## How to add a test
 
@@ -163,7 +163,7 @@ Open gaps (label them open; do not claim coverage that does not exist):
 | `install/install.sh` end-to-end                                                  | No test; CI gives `bash -n` syntax only. `bootstrap-cloud.sh` likewise syntax-only; it installs no plugin any more (retired), so there is nothing there to self-verify                                                                                                                                                                                |
 | `settings.json.tmpl` parity on machines                                          | CLOSED 2026-07-02: machines reconcile on every `update`/link via `reconcile_claude_settings_file` (suite: `install/claude-links.test.sh`). Residual: a machine that never runs `update` stays stale until the `claude-hooks.test.sh` drift check flags it                                                                                             |
 | Machine-path plugin installs (retired 2026-09; Superpowers and ECC both had one) | MOOT: no plugin install path remains in this repo; the retired-plugin uninstall path is covered by the behavioral suite `zsh/functions.test.sh`                                                                                                                                                                                                       |
-| macOS-only paths (defaults.sh, op-ssh-sign signing)                              | CI is Linux-only; nothing exercises them                                                                                                                                                                                                                                                                                                              |
+| macOS-only paths (defaults.sh, op-ssh-sign signing)                              | CI is Linux-only; only stubbed `install.test.sh` cases cover `defaults.sh`; `op-ssh-sign` is unexercised                                                                                                                                                                                                                                                                                                              |
 
 ## Acceptance discipline
 

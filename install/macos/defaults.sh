@@ -17,6 +17,15 @@ unload_agent() {
 	launchctl unload -w "$1" >/dev/null 2>&1
 }
 
+PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
+FINDER_PLIST=~/Library/Preferences/com.apple.finder.plist
+
+# Set a string key in a plist, adding it when missing.
+# Set fails on a missing key; Add then creates it with its parent dicts.
+plist_set_string() {
+    "$PLISTBUDDY" -c "Set $2 $3" "$1" 2>/dev/null || "$PLISTBUDDY" -c "Add $2 string $3" "$1"
+}
+
 # Quit System Preferences.app if open
 osascript -e 'tell application "System Preferences" to quit'
 
@@ -48,9 +57,9 @@ defaults write com.apple.finder FXEnableExtensionChangeWarning -bool false
 defaults -currentHost write com.apple.ImageCapture disableHotPlug -bool true
 
 # Enable snap-to-grid for icons on the desktop and in other icon views
-/usr/libexec/PlistBuddy -c "Set :DesktopViewSettings:IconViewSettings:arrangeBy grid" ~/Library/Preferences/com.apple.finder.plist
-/usr/libexec/PlistBuddy -c "Set :FK_StandardViewSettings:IconViewSettings:arrangeBy grid" ~/Library/Preferences/com.apple.finder.plist
-/usr/libexec/PlistBuddy -c "Set :StandardViewSettings:IconViewSettings:arrangeBy grid" ~/Library/Preferences/com.apple.finder.plist
+plist_set_string "$FINDER_PLIST" :DesktopViewSettings:IconViewSettings:arrangeBy grid
+plist_set_string "$FINDER_PLIST" :FK_StandardViewSettings:IconViewSettings:arrangeBy grid
+plist_set_string "$FINDER_PLIST" :StandardViewSettings:IconViewSettings:arrangeBy grid
 
 # Always open everything in Finder's column view.
 # Use list view in all Finder windows by default
