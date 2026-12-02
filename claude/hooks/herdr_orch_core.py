@@ -745,7 +745,7 @@ BRIEF_LEAD_FIELDS = frozenset({"<binding_id>", "<lead_fence>"})
 # The lead renders its own routing and ground rules in place of the worker's.
 BRIEF_LEAD_BLOCKS = {"routing": "routing-lead", "ground-rules": "ground-rules-lead"}
 BRIEF_OPTIONS = ("focus_file", "findings", "artifact_class", "prd_cap", "no_workflow", "tier",
-                 "prior_handoff")
+                 "prior_handoff", "owner_override")
 _BRIEF_WORK_BLOCKS = ("workspace", "routing", "ground-rules")
 BRIEF_PHASES = {
     "plan": {"prefix": "plan", "emit": "plan", "lessons": "lessons-open-worker", "todo": True,
@@ -766,7 +766,7 @@ BRIEF_PHASES = {
                "blocks": ("intro-review", "task", "review-task", "artifacts", *_BRIEF_WORK_BLOCKS,
                           "close-review")},
     "ship": {"prefix": "ship", "emit": "ship", "lessons": "lessons-open-ship", "todo": False,
-             "requires": ("focus_file",), "allows": ("tier", "prior_handoff"),
+             "requires": ("focus_file",), "allows": ("tier", "prior_handoff", "owner_override"),
              "blocks": ("intro-ship", "task", "ship")},
 }
 
@@ -881,6 +881,112 @@ def github_owner_repo(url):
     return None
 
 
+OVERRIDE_DIRECTIVES = ("herdr-ship-owner-override", "herdr-ship-override-attempt")
+OVERRIDE_SEATS = ("codex", "breaker")
+
+
+def _file_sha256(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _override_grant_refusal(rd, record, decision_id):
+    """Why `decision_id` is not a live owner grant for this task's PR, or None."""
+    if not (isinstance(decision_id, str) and re.fullmatch(r"[0-9a-f]{12}", decision_id)):
+        return "--owner-override must be a 12 character lowercase hex decision id"
+    entry = next((e for e in live_decisions(rd, read_decisions(rd)) if e.get("id") == decision_id), None)
+    if entry is None:
+        return f"owner decision {decision_id} is not a live decision"
+    if entry.get("source") != "owner" or entry.get("task") != record["task_id"]:
+        return f"decision {decision_id} is not an owner decision for task {record['task_id']}"
+    token = f"owner-override:content-filter:#{int(record['pr_number'])}"
+    if not re.search(re.escape(token) + r"(?!\d)", entry["text"]):
+        return f"owner decision {decision_id} does not carry the grant token {token}"
+    return None
+
+
+def _refused_seats(rd, record):
+    """{seat: (attempt path, attempt sha, report path, report sha)} from the newest
+    earlier ship gate on this PR that left a Codex content-filter refusal for the seat."""
+    detector = _co_review_module("gate_report").content_filter_refusal
+    task_id = record["task_id"]
+    found = {}
+    for ship_json in sorted((rd / "artifacts" / task_id).glob("ship-*/ship.json")):
+        launch_dir = ship_json.parent
+        try:
+            ship = json.loads(ship_json.read_text(encoding="utf-8"))
+            report_path = Path(ship["report_path"]).resolve()
+            report_path.relative_to(launch_dir.resolve())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(ship, dict) or ship.get("pr_number") != int(record["pr_number"]):
+            continue
+        report_sha = _file_sha256(report_path)
+        if report_sha is None or report_sha != ship.get("report_sha256"):
+            continue
+        try:
+            seats = json.loads(report_path.read_text(encoding="utf-8"))["seats"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        written = str(ship.get("written_at") or "")
+        report_abs = launch_dir / report_path.relative_to(launch_dir.resolve())
+        for seat in OVERRIDE_SEATS:
+            entry = seats.get(seat) if isinstance(seats, dict) else None
+            if not isinstance(entry, dict) or entry.get("runtime") != "codex":
+                continue
+            try:
+                attempt = (report_path.parent / entry["artifact"]).resolve()
+                attempt.relative_to(report_path.parent.resolve())
+                payload = json.loads(attempt.read_text(encoding="utf-8"))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            attempt_sha = _file_sha256(attempt)
+            if attempt_sha != entry.get("sha256") or not detector(payload):
+                continue
+            if seat not in found or written >= found[seat][0]:
+                attempt_abs = report_abs.parent / attempt.relative_to(report_path.parent.resolve())
+                found[seat] = (written, (attempt_abs, attempt_sha, report_abs, report_sha))
+    return {seat: hit[1] for seat, hit in found.items()}
+
+
+def _owner_override_lines(rd, record, decision_id):
+    """The ship brief directive lines for an owner-approved Claude substitute; refuses through _require."""
+    rd = Path(rd)
+    refusal = _override_grant_refusal(rd, record, decision_id)
+    _require(refusal is None, refusal)
+    refused = _refused_seats(rd, record)
+    _require(bool(refused), f"no earlier ship gate on PR {int(record['pr_number'])} left a "
+                            "digest-bound Codex content-filter refusal")
+    lines = [f"herdr-ship-owner-override: {decision_id}"]
+    for seat in OVERRIDE_SEATS:
+        if seat in refused:
+            attempt, attempt_sha, report, report_sha = refused[seat]
+            lines.append(f"herdr-ship-override-attempt: {seat} {attempt} {attempt_sha} {report} {report_sha}")
+    return lines
+
+
+def _delta_override_refusal(rd, record, prior_handoff):
+    """Refuse a delta over an owner-override run whose grant is no longer live (R14)."""
+    try:
+        ship = json.loads(findings_bytes(prior_handoff, state_root()).decode("utf-8"))
+        report_path = Path(ship["report_path"])
+        if _file_sha256(report_path) != ship["report_sha256"]:
+            return None
+        seats = json.loads(report_path.read_text(encoding="utf-8"))["seats"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    for seat in seats.values() if isinstance(seats, dict) else ():
+        sub = seat.get("codex_substitute") if isinstance(seat, dict) else None
+        if isinstance(sub, dict) and sub.get("reason") == "content_filter":
+            refusal = _override_grant_refusal(rd, record, sub.get("decision"))
+            if refusal is not None:
+                return (f"the prior run used owner override {sub.get('decision')} and its grant is "
+                        f"no longer live ({refusal}); run a full gate")
+    return None
+
+
 def _brief_ship_values(rd, record, ns, head, blocks, config):
     """PR, live base and tier values for a ship brief."""
     pr = record.get("pr_number")
@@ -894,12 +1000,18 @@ def _brief_ship_values(rd, record, ns, head, blocks, config):
     out = _brief_git(record["worktree"], "ls-remote", "origin", f"refs/heads/{base_ref[len('origin/'):]}")
     live = out.split()[0] if out else ""
     _require(bool(SHA40_RE.fullmatch(live)), f"ls-remote found no live tip for {base_ref}")
+    override_lines = ""
+    if ns.owner_override is not None:
+        _require(ns.tier != "delta", "--owner-override applies only to a full or auto gate, not --tier delta")
+        override_lines = "\n" + "\n".join(_owner_override_lines(rd, record, ns.owner_override))
     if ns.tier == "delta":
         _require(ns.prior_handoff is not None, "--tier delta requires --prior-handoff")
         try:
             findings_bytes(ns.prior_handoff, state_root())
         except ValueError as exc:
             _require(False, f"--prior-handoff {exc}")
+        stale = _delta_override_refusal(rd, record, ns.prior_handoff)
+        _require(stale is None, stale)
         delta = (config.get("ship") or {}).get("delta") or {}
         tier = _brief_fill(blocks["ship-tier-delta"], {
             "prior_handoff": ns.prior_handoff, "head_sha": head,
@@ -918,6 +1030,7 @@ def _brief_ship_values(rd, record, ns, head, blocks, config):
             "small_files": str(small["max_files"]), "small_lines": str(small["max_lines"])})
         if prefixes:
             tier += f"\nherdr-ship-small-sensitive: {prefixes}"
+    tier += override_lines
     task_id = record["task_id"]
     return {"pr_number": str(int(pr)), "pr_repo": f"{owner_repo[0]}/{owner_repo[1]}",
             "live_base_sha": live, "tier-lines": tier,
@@ -951,6 +1064,10 @@ def render_brief(rd, record, ns, repo_root):
     agent = agent_name(spec["prefix"], record["branch"].rsplit("/", 1)[-1], existing)
     _require(AGENT_NAME_RE.fullmatch(agent), f"agent name {agent!r} is not a valid herdr name")
     focus = Path(ns.focus_file).read_text(encoding="utf-8").strip() if ns.focus_file else ""
+    if ns.phase == "ship":
+        _require(not any(line.lstrip().startswith(OVERRIDE_DIRECTIVES) for line in focus.splitlines()),
+                 "the focus file may not carry a herdr-ship-owner-override or "
+                 "herdr-ship-override-attempt directive; pass --owner-override")
     todo = None
     if spec["todo"] and record.get("todo_id") is not None:
         todo = _todo_body(repo_root, record["todo_id"])
@@ -6731,7 +6848,7 @@ def _main(argv=None) -> int:
     w.add_argument("--grace-secs", type=int, default=None)
     w.add_argument("--messaging-socket", default=None)
     rb = add("render-brief", "--task-id", "--phase")
-    for optional in ("--focus-file", "--findings", "--prior-handoff"):
+    for optional in ("--focus-file", "--findings", "--prior-handoff", "--owner-override"):
         rb.add_argument(optional, default=None)
     rb.add_argument("--artifact-class", choices=("advisory", "behavior"), default=None)
     rb.add_argument("--prd-cap", type=int, default=None)
