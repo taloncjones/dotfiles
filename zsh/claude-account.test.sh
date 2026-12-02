@@ -714,5 +714,43 @@ else
     fail "unconfigured directory: claude gets no op-env credentials (rec='$(cat "$TMP/rec")')"
 fi
 
+
+# --- ceo launcher ---
+mkdir -p "$SBHOME/Git/personal/repo" "$SBHOME/Git/work/proj2"
+git init -q "$SBHOME/Git/personal/repo"
+ceo_settings() {    # ceo_settings <account_root> <deny list>
+    core="$1/hooks/herdr_orch_core.py"
+    printf '%s' '{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$2"']},"hooks":{"PreToolUse":[{"matcher":"Bash|mcp__.*","hooks":[{"type":"command","command":"python3 '"$1"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
+}
+rec="$TMP/rec"; : >"$rec"
+RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+    zsh -c "cd '$SBHOME/Git/personal/repo' && source '$REPO/$ACCT' && ceo" >/dev/null 2>"$TMP/err"
+rc=$?
+if [ "$rc" = 2 ] && [ ! -s "$rec" ] && grep -q 'not inside one' "$TMP/err"; then
+    pass "ceo refuses inside a git work tree"
+else
+    fail "ceo refuses inside a git work tree (rc=$rc)"
+fi
+PS=$(ceo_settings "$SBHOME/.claude" '"Read(~/.claude-work/**)"')
+run_case "ceo personal argv has allow, deny and guard hook" \
+    "$SBHOME/Git/personal" "ceo" "UNSET" \
+    "--agent ceo --permission-mode default --settings $PS"
+WS=$(ceo_settings "$SBHOME/.claude-work" '"Read(~/.claude/**)","Read(~/Git/personal/**)"')
+run_case "ceo work argv has allow, deny and guard hook" \
+    "$SBHOME/Git/work" "ceo" "$SBHOME/.claude-work" \
+    "--agent ceo --permission-mode default --settings $WS"
+run_case "ceo caller permission mode replaces the default and keeps the hook" \
+    "$SBHOME/Git/work" "ceo --permission-mode plan" "$SBHOME/.claude-work" \
+    "--agent ceo --settings $WS --permission-mode plan"
+: >"$rec"
+RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+    zsh -c "cd '$SBHOME/elsewhere' && source '$REPO/$ACCT' && CLAUDE_CONFIG_DIR='$TMP/custom' ceo" >/dev/null 2>"$TMP/err"
+rc=$?
+if [ "$rc" = 2 ] && [ ! -s "$rec" ] && grep -q 'neither personal nor work' "$TMP/err"; then
+    pass "ceo refuses an unknown account"
+else
+    fail "ceo refuses an unknown account (rc=$rc)"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
