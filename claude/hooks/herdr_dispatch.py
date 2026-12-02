@@ -2734,10 +2734,12 @@ def _is_deadline_stop(task, head):
 
 def _dispatch_review_gate(*, ctx, rd, task, head, repo_slug, task_id, session, fence,
                           focus_file, tier, prior_handoff, runtime, personal, herdr_cli, env,
-                          infra_rerun=False, owner_approved=False):
+                          infra_rerun=False, owner_approved=False, owner_override=None):
     _infra_budget(task, "review", head, infra_rerun, owner_approved)
     if tier or prior_handoff:
         raise DispatchError("--tier and --prior-handoff apply to the ship gate only")
+    if owner_override:
+        raise DispatchError("--owner-override applies to the ship gate only")
     worktree = task.get("worktree") or ""
     if infra_rerun:
         if not _is_deadline_stop(task, head):
@@ -2850,7 +2852,7 @@ def _dispatch_review_gate(*, ctx, rd, task, head, repo_slug, task_id, session, f
 
 def _dispatch_ship_gate(*, ctx, rd, task, head, repo_slug, task_id, session, fence,
                         focus_file, tier, prior_handoff, runtime, personal, herdr_cli, env,
-                        infra_rerun=False, owner_approved=False):
+                        infra_rerun=False, owner_approved=False, owner_override=None):
     if runtime != "claude":
         raise DispatchError("the ship gate runs on the claude runtime")
     if task.get("status") != "reviewed" or task.get("review_head_sha") != head:
@@ -2905,6 +2907,8 @@ def _dispatch_ship_gate(*, ctx, rd, task, head, repo_slug, task_id, session, fen
         args += ["--tier", tier]
     if prior_handoff:
         args += ["--prior-handoff", str(prior_handoff)]
+    if owner_override:
+        args += ["--owner-override", str(owner_override)]
     ok, rendered = _core_step("render-brief", *args, ctx=ctx)
     if not ok:
         return _gate_incomplete("ship", task_id, "render-brief", rendered)
@@ -2958,7 +2962,7 @@ def _dispatch_ship_gate(*, ctx, rd, task, head, repo_slug, task_id, session, fen
 
 def dispatch_gate(*, repo_slug, repo_path, runtime, task_id, session, fence, phase, focus_file,
                   tier=None, prior_handoff=None, personal=False, herdr_cli="herdr", env=None,
-                  infra_rerun=False, owner_approved=False):
+                  infra_rerun=False, owner_approved=False, owner_override=None):
     """Dispatch or re-dispatch a review or ship gate (references/dispatch-adapter.md)."""
     if infra_rerun and owner_approved:
         raise DispatchError("--infra-rerun and --owner-approved are mutually exclusive")
@@ -2981,7 +2985,8 @@ def dispatch_gate(*, repo_slug, repo_path, runtime, task_id, session, fence, pha
                           task_id=task_id, session=session, fence=fence, focus_file=focus_file,
                           tier=tier, prior_handoff=prior_handoff, runtime=runtime,
                           personal=personal, herdr_cli=herdr_cli, env=child_env,
-                          infra_rerun=infra_rerun, owner_approved=owner_approved)
+                          infra_rerun=infra_rerun, owner_approved=owner_approved,
+                          owner_override=owner_override)
     if infra_rerun:
         fresh = _read_task(rd / "tasks" / f"{task_id}.json", task_id)
         entry = (fresh.get("infra_reruns") or {}).get(phase) or {}

@@ -237,6 +237,72 @@ class CoReviewSkillText(unittest.TestCase):
                     self.assertFalse(list(run_dir.glob("*.codex-attempt.json")))
                     self.assertFalse(list(run_dir.glob("substitute-probe-*")))
 
+    def test_co_review_owner_override_block_runs_under_bash_and_zsh(self):
+        import hashlib
+        import json as jsonlib
+        import shutil
+        import subprocess as sp
+        import sys as syslib
+        import tempfile
+
+        body = _extract_block(CO_REVIEW, '>"$RUN_DIR/override-probe-').split("\n", 1)[1]
+        stub_runner = Path(tempfile.mkstemp(suffix=".py")[1])
+        stub_runner.write_text(
+            "import json, sys\nprint(json.dumps({'status': 'success'}))\n", encoding="utf-8"
+        )
+        script = (
+            "uv() { shift 3; \"$PYTHON\" \"$@\"; }\n"
+            f'PYTHON="{syslib.executable}"\n'
+            f'RUNNER="{stub_runner}"\n'
+            + body
+        )
+        sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+
+        def run_case(shell, root, bad_digest=False, missing_source=False):
+            run_dir = root / "run"
+            run_dir.mkdir()
+            env = {**__import__("os").environ, "RUN_DIR": str(run_dir), "CLAUDE_ROOT": str(run_dir),
+                   "EXPECTED_IDENTITY": str(run_dir / "expected.json"),
+                   "OVERRIDE_DECISION": "5940b9805e78", "OVERRIDE_SEATS": "codex breaker"}
+            (run_dir / "expected.json").write_text(jsonlib.dumps({"run_id": "r"}), encoding="utf-8")
+            (run_dir / "probe.prompt").write_text("Reply ok\n", encoding="utf-8")
+            for key, seat in (("CODEX", "codex"), ("BREAKER", "breaker")):
+                attempt = root / f"{seat}.runtime.json"
+                report = root / f"{seat}.report.json"
+                attempt.write_bytes(f"attempt {seat}".encode())
+                report.write_bytes(f"report {seat}".encode())
+                env[f"{key}_ATT"], env[f"{key}_REP"] = str(attempt), str(report)
+                env[f"{key}_ATT_SHA"], env[f"{key}_REP_SHA"] = sha(attempt.read_bytes()), sha(report.read_bytes())
+            if bad_digest:
+                env["BREAKER_REP_SHA"] = "0" * 64
+            if missing_source:
+                (root / "breaker.runtime.json").unlink()
+            result = sp.run([shell, "-c", script], capture_output=True, text=True, env=env)
+            return result, run_dir
+
+        for shell in ("bash", "zsh"):
+            if shell == "zsh" and not shutil.which("zsh"):
+                self.skipTest("zsh not found")
+            with self.subTest(shell=shell, case="matching copies"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    result, run_dir = run_case(shell, Path(tmp))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    for seat in ("codex", "breaker"):
+                        self.assertEqual(
+                            (run_dir / f"{seat}.refused-attempt.json").read_bytes(),
+                            f"attempt {seat}".encode())
+                        self.assertTrue((run_dir / f"{seat}.refused-report.json").exists())
+                        self.assertTrue((run_dir / f"override-probe-{seat}.json").exists())
+                    override = jsonlib.loads((run_dir / "expected.json").read_text())["owner_override"]
+                    self.assertEqual(override["decision"], "5940b9805e78")
+                    self.assertEqual(set(override["seats"]), {"codex", "breaker"})
+            for case in ({"bad_digest": True}, {"missing_source": True}):
+                with self.subTest(shell=shell, case=case):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        result, run_dir = run_case(shell, Path(tmp), **case)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertFalse(list(run_dir.glob("override-probe-*")))
+
     def test_co_review_records_and_checks_the_codex_quota_marker(self):
         self.assertIn('CODEX_QUOTA="$REVIEW_ROOT/claude/skills/co-review/scripts/codex_quota.py"',
                       CO_REVIEW)

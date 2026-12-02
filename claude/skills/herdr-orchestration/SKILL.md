@@ -718,8 +718,17 @@ every such relaunch brief carries `herdr-ship-brief: tier=full`: `dispatch-gate`
 forces it for a stopped run and whenever the handoff of the row `ship_launch_id`
 pins, on this head or an earlier one, has a verdict other than `APPROVE`, whatever `--tier` says. Never on a `current` non-APPROVE handoff
 (section 6a step 0 owns it), except rule (c). Dispatch with
-`python3 "$DISPATCH" dispatch-gate ... --phase ship --focus-file <file> [--tier full|delta --prior-handoff <ship.json>] [--infra-rerun|--owner-approved]`
+`python3 "$DISPATCH" dispatch-gate ... --phase ship --focus-file <file> [--tier full|delta --prior-handoff <ship.json>] [--owner-override <decision-id>] [--infra-rerun|--owner-approved]`
 (`references/auto-actions.md`). Read `references/ship-carry-forward.md` (section "Ship dispatch details") for the tier briefs and relaunch limits before dispatching.
+`--owner-override <decision-id>` runs the Codex seats on a Claude substitute
+after a Codex content-filter refusal in an earlier gate on the same PR. It
+needs a live owner-sourced decision for the task whose text carries
+`owner-override:content-filter:#<pr>`. After the owner answers affirmatively
+through `AskUserQuestion`, record it with `note-decision --source owner --text`
+starting with that token; never add the token to a denial or an unrelated
+answer, and never write the override into a focus file (`render-brief`
+refuses it). A full gate needs the flag each time; a delta over an override
+run needs the grant still live.
 Every ship brief is the text `dispatch-gate` renders from the `brief:ship`
 block of `references/brief-template.md`; never hand-write a ship brief or
 copy one from another task.

@@ -194,8 +194,16 @@ labelled.
 
 ## Gate dispatch (sections 5 and 6)
 
-`python3 "$DISPATCH" dispatch-gate --repo-slug <slug> --repo-path <repo> --runtime <claude|codex> [--personal] --session <id> --fence <fence> --task-id <task> --phase review|ship --focus-file <file> [--tier full|delta] [--prior-handoff <ship.json>] [--infra-rerun | --owner-approved]`
+`python3 "$DISPATCH" dispatch-gate --repo-slug <slug> --repo-path <repo> --runtime <claude|codex> [--personal] --session <id> --fence <fence> --task-id <task> --phase review|ship --focus-file <file> [--tier full|delta] [--prior-handoff <ship.json>] [--owner-override <decision-id>] [--infra-rerun | --owner-approved]`
 dispatches a first gate or a re-dispatch in one command.
+
+- `--owner-override <decision-id>` (ship only; refused for review) passes the id to
+  `render-brief`, which needs a live owner-sourced decision for the task whose
+  text carries `owner-override:content-filter:#<pr>` and an earlier ship gate
+  on the PR with a digest-bound Codex content-filter refusal. The director
+  cannot grant it without that owner decision. Record an owner's affirmative
+  answer with the token at the start of the `note-decision --text`; never add
+  it to a denial or an unrelated answer.
 
 - Guards (exit 2, nothing written, no herdr call):
   - review: `should-dispatch-review`, a clean worktree, HEAD ahead of
