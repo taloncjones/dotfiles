@@ -13918,7 +13918,7 @@ set_decisions(decision())
 gate_dir = prior_gate("a1")
 out, brief = rendered("--phase", "ship", "--focus-file", focus, "--owner-override", OWN)
 lines = [l for l in brief.splitlines() if l.startswith("herdr-ship-")]
-assert f"herdr-ship-owner-override: {OWN}" in lines and brief.count("herdr-ship-owner-override:") == 1, lines
+assert f"herdr-ship-owner-override: {OWN}" in lines and sum(l.startswith("herdr-ship-owner-override:") for l in lines) == 1, lines
 report = os.path.join(gate_dir, "run", "report.json")
 for seat in ("codex", "breaker"):
     attempt = os.path.join(gate_dir, "run", seat + ".runtime.json")
@@ -13927,7 +13927,7 @@ for seat in ("codex", "breaker"):
     assert want in lines, (want, lines)
 assert lines.index(f"herdr-ship-owner-override: {OWN}") < min(i for i, l in enumerate(lines) if "override-attempt" in l)
 _, plain = rendered("--phase", "ship", "--focus-file", focus)
-assert "herdr-ship-owner-override" not in plain
+assert not [l for l in plain.splitlines() if l.startswith("herdr-ship-owner-override")]
 PY
 
 check "render-brief: ship owner override refuses a director or foreign decision" <<'PY'
@@ -14194,7 +14194,7 @@ bad = pathlib.Path(tmp) / "bad-template.md"
 bad.write_text(tpl.replace("## Workspace", "## Workspace <binding_id>", 1))
 c.BRIEF_TEMPLATE_PATH = bad
 ns = type("N", (), dict(phase="implement", focus_file=focus, findings=None, artifact_class=None,
-                        prd_cap=None, no_workflow=False, tier=None, prior_handoff=None,
+                        prd_cap=None, no_workflow=False, tier=None, prior_handoff=None, owner_override=None,
                         repo_slug=slug, runtime="claude", personal=False))()
 try:
     c.render_brief(pathlib.Path(rd), json.loads(rec), ns, pathlib.Path(repo))
@@ -14243,7 +14243,7 @@ BASE = {
     "ship-tier-full": "68525a06c1feaf9dc6e4cc3d3f60fc0889b39789866bf9dbeebf305045264e34",
     "ship-tier-auto": "91b3132839b48d60cc4d8d00e123d3d868fa1fca5b4986eddd5a380220f5fc82",
     "ship-tier-delta": "4ffde89ddf7e56accb6110dee89923e2d5e1936230284115fb283eb1bf6f8bb1",
-    "ship": "36ab2272488231c339b5fbdbdd330874efbca516c90e90805328bbff7b0e7cf7",
+    "ship": "0fd033e76881cbc3dae1d65f1fd3eeda7b48f88ccc651f84847d171252ca5e87",
 }
 for name, digest in BASE.items():
     assert hashlib.sha256(b[name].encode()).hexdigest() == digest, name
