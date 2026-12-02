@@ -168,5 +168,88 @@ assert "zsh.sh on macOS x86_64 keeps /usr/local zsh" zsh_case_macos_x86
 assert "zsh.sh skips chsh when SHELL already matches" zsh_case_skip_chsh
 assert "zsh.sh skips the /etc/shells append when the entry exists" zsh_case_skip_append
 
+# defaults.sh: stubbed PlistBuddy; PATH is the stub dir alone so a missed stub cannot touch the machine.
+run_defaults() {
+    dt=$(mktemp -d) || return 1
+    mkdir "$dt/bin" "$dt/home"
+    for c in osascript defaults sysadminctl sudo launchctl mv; do
+        printf '#!/bin/sh\nexit 0\n' >"$dt/bin/$c"
+    done
+    printf '%s\n' '#!/bin/sh' 'PATH=/usr/bin:/bin' 'printf "%s\n" "$2" >>"$PB_LOG"' \
+        '[ -e "$PB_KEYS.fail" ] && exit 1' 'set -- $2' \
+        'case $1 in Set) grep -qxF -- "$2" "$PB_KEYS" || exit 1;; Add) grep -qxF -- "$2" "$PB_KEYS" && exit 1; echo "$2" >>"$PB_KEYS";; *) exit 2;; esac' >"$dt/bin/PlistBuddy"
+    chmod +x "$dt"/bin/*
+    ln -s "$(command -v grep)" "$dt/bin/grep"
+    : >"$dt/keys"
+    [ -z "$1" ] || printf '%s\n' "$1" >"$dt/keys"
+    [ -z "$2" ] || : >"$dt/keys.fail"
+    : >"$dt/log"
+}
+defaults_run() {
+    HOME="$dt/home" PATH="$dt/bin" PLISTBUDDY="$dt/bin/PlistBuddy" PB_LOG="$dt/log" PB_KEYS="$dt/keys" \
+        /bin/bash -c 'set -euo pipefail; source install/macos/defaults.sh' >"$dt/out" 2>&1
+}
+DESK=':DesktopViewSettings:IconViewSettings:arrangeBy'
+FK=':FK_StandardViewSettings:IconViewSettings:arrangeBy'
+STD=':StandardViewSettings:IconViewSettings:arrangeBy'
+
+defaults_case_missing_keys() {
+    run_defaults '' '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" "Set $FK grid" "Add $FK string grid" \
+        "Set $STD grid" "Add $STD string grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_existing_keys() {
+    run_defaults "$(printf '%s\n%s\n%s\n' "$DESK" "$FK" "$STD")" '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Set $FK grid" "Set $STD grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_rerun() {
+    run_defaults '' '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    : >"$dt/log"
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Set $FK grid" "Set $STD grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    [ "$(wc -l <"$dt/keys" | tr -d ' ')" = 3 ] || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_partial() {
+    run_defaults "$(printf '%s\n' "$FK")" '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" "Set $FK grid" \
+        "Set $STD grid" "Add $STD string grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    [ "$(wc -l <"$dt/keys" | tr -d ' ')" = 3 ] || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_failure_aborts() {
+    run_defaults '' fail || return 1
+    r=0
+    ! defaults_run || r=1
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" >"$dt/want"
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+
+assert "defaults.sh adds missing Finder keys after Set fails" defaults_case_missing_keys
+assert "defaults.sh uses Set only when Finder keys exist" defaults_case_existing_keys
+assert "defaults.sh rerun is idempotent" defaults_case_rerun
+assert "defaults.sh converges from a partial key state" defaults_case_partial
+assert "defaults.sh aborts when Set and Add both fail" defaults_case_failure_aborts
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
