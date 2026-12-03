@@ -286,6 +286,8 @@ rc=$(guard_rc '{"tool_name":"mcp__x__create_page","tool_input":{}}')
 if [ "$rc" = 2 ]; then pass "R15 guard refuses an mcp__ call"; else fail "R15 guard refuses an mcp__ call" "rc=$rc"; fi
 rc=$(guard_rc 'not json')
 if [ "$rc" = 2 ]; then pass "R15 guard refuses a non-JSON payload"; else fail "R15 guard refuses a non-JSON payload" "rc=$rc"; fi
+rc=$(printf '\377\376' | $PY "$GUARD" --core /x/hooks/herdr_orch_core.py >/dev/null 2>&1; echo $?)
+if [ "$rc" = 2 ]; then pass "R15 guard refuses undecodable stdin"; else fail "R15 guard refuses undecodable stdin" "rc=$rc"; fi
 rc=$(guard_rc '{"tool_input":{}}')
 if [ "$rc" = 2 ]; then pass "R15 guard refuses a payload without tool_name"; else fail "R15 guard refuses a payload without tool_name" "rc=$rc"; fi
 

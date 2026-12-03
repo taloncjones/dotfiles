@@ -45,10 +45,14 @@ def decide(raw, core):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--core", required=True)
-    ns = ap.parse_args(argv)
-    message = decide(sys.stdin.read(), ns.core)
+    try:
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--core", required=True)
+        ns = ap.parse_args(argv)
+        message = decide(sys.stdin.buffer.read().decode("utf-8"), ns.core)
+    except BaseException as exc:  # noqa: BLE001 -- any failure refuses the call
+        sys.stderr.write(f"[X] ceo guard: {type(exc).__name__}; call refused\n")
+        return 2
     if message:
         sys.stderr.write(message + "\n")
         return 2
