@@ -5,6 +5,7 @@ single-writer ownership. Imported by the hook and driven as a CLI by the skill.
 Stdlib only; fails safe. The CLI is the only fenced state-mutation surface.
 """
 
+import argparse
 import calendar
 import contextlib
 import contextvars
@@ -1407,6 +1408,7 @@ def append_event(rd, ws, event, **fields) -> bool:
 
 
 WAKE_EVENTS = frozenset({"stopped", "blocked", "review-stopped"})
+CEO_WAKE_EVENT = "ceo-notice"   # sent only by the ceo-notice verb, never by a worker hook
 WAKE_BUDGET_SECS = 2.0       # one monotonic deadline across connect + send
 WAKE_CONNECT_TIMEOUT = 1.0
 WAKE_HEARTBEAT_STALE_SECS = 900
@@ -1445,7 +1447,7 @@ def post_wake(rd, ws, event, own_socket="", now=None) -> str:
     """Push one wake line to the owning orchestrator's inbox socket named in
     owner.json. Every guard returns a distinct reason and sends nothing; only
     "sent" means a line left this process. Never raises; 2s wall budget."""
-    if event not in WAKE_EVENTS:
+    if event not in WAKE_EVENTS and event != CEO_WAKE_EVENT:
         return "bad-event"
     repo_slug = os.path.basename(str(rd))
     if not valid_repo_slug(repo_slug) or not valid_workspace_id(ws):
@@ -6530,8 +6532,164 @@ def merge_ready(rd, repo_slug, task_id, pr, repo, runtime="claude", personal=Fal
     return out
 
 
+def fleet_repo_ok(root, slug) -> bool:
+    """True when root/slug is a real repository state directory: a valid slug,
+    a real directory (no link), holding a regular owner.json or a real tasks/."""
+    if not valid_repo_slug(slug):
+        return False
+    base = Path(root) / slug
+    try:
+        if not stat.S_ISDIR(os.lstat(base).st_mode):
+            return False
+    except OSError:
+        return False
+    for name, want in (("owner.json", stat.S_ISREG), ("tasks", stat.S_ISDIR)):
+        try:
+            if want(os.lstat(base / name).st_mode):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def fleet_repo_slugs(root) -> list:
+    try:
+        names = payload_names(root)
+    except OSError:
+        return []
+    return sorted(n for n in names if fleet_repo_ok(root, n))
+
+
+def _fleet_tasks(rd, payload_root):
+    """-> (open task dicts in pending_report order, unreadable count)."""
+    unreadable = 0
+    try:
+        names = payload_names(Path(rd) / "tasks")
+    except (FileNotFoundError, NotADirectoryError):
+        return [], 0
+    except OSError:
+        return [], 1
+    tasks = []
+    for name in sorted(names):
+        if not name.endswith(".json") or "." in name[: -len(".json")]:
+            continue
+        try:
+            task = json.loads(read_payload_text(Path(rd) / "tasks" / name))
+            if not (isinstance(task, dict) and valid_task_id(task.get("task_id"))):
+                raise ValueError("bad task record")
+            if task.get("status") in CHECKIN_TERMINAL:
+                continue
+            action = pending_action(checkin_facts(rd, task, None, payload_root))
+            since = pending_since(rd, task)
+        except Exception:  # noqa: BLE001 -- one bad record never fails the report
+            unreadable += 1
+            continue
+        tasks.append({"task_id": task["task_id"], "status": _fleet_status(task.get("status") or "unknown"),
+                      "action": action, "since": since})
+    tasks.sort(key=lambda t: (t["since"] is None, t["since"] or "", t["task_id"]))
+    return tasks, unreadable
+
+
+def fleet_report(root, now) -> dict:
+    """Read-only rollup of every repository under one state root."""
+    payload_root = Path(root).parent
+    repos = []
+    for slug in fleet_repo_slugs(root):
+        rd = Path(root) / slug
+        lease = owner_lease(rd, now)
+        tasks, unreadable = _fleet_tasks(rd, payload_root)
+        try:
+            asks = [{"id": _fleet_clean(a["id"]), "task": _fleet_clean(a["task"] or "repo-wide"),
+                     "question": a["question"]}
+                    for a in live_asks(rd)]
+        except (OSError, ValueError):
+            asks = None
+        pending = sum(1 for t in tasks if t["action"] != "none")
+        repos.append({"repo_slug": slug, "lease": lease, "open": len(tasks), "pending": pending,
+                      "unreadable": unreadable,
+                      "attention": ["director-down"] if lease != "live" and pending else [],
+                      "tasks": tasks, "asks": asks})
+    return {"root": str(root), "repos": repos}
+
+
+# Open statuses from references/state-layout.md, plus pr-open-pending-merge, paused and unknown.
+FLEET_STATUSES = frozenset({"kickoff", "in-progress", "blocked", "completed", "review-dispatched",
+                            "changes-requested", "reviewed", "failed", "abandoned", "merged",
+                            "pr-open-pending-merge", "paused", "unknown"})
+
+
+def _fleet_clean(value) -> str:
+    """Escape control characters so a record field cannot add or alter a report line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(value))
+
+
+def _fleet_status(value) -> str:
+    return value if isinstance(value, str) and value in FLEET_STATUSES else f"unknown({_fleet_clean(value)})"
+
+
+def fleet_text(report) -> str:
+    lines = [f"root: {report['root']}"]
+    for r in report["repos"]:
+        head = (f"repo {r['repo_slug']} lease={r['lease']} open={r['open']} "
+                f"pending={r['pending']} asks={'unreadable' if r['asks'] is None else len(r['asks'])}")
+        if r["unreadable"]:
+            head += f" unreadable={r['unreadable']}"
+        if r["attention"]:
+            head += " attention=" + ",".join(r["attention"])
+        lines.append(head)
+        for t in r["tasks"]:
+            lines.append(f"  task {t['task_id']} status={t['status']} action={t['action']} "
+                         f"since={_fleet_clean(t['since'] or 'unknown')}")
+        for a in r["asks"] or []:
+            first = _fleet_clean((str(a["question"]).splitlines() or [""])[0][:120])
+            lines.append(f"  ask {a['id']} task={a['task']} question={first}")
+    lines.append(f"repos: {len(report['repos'])}")
+    return "\n".join(lines)
+
+
+def _ceo_slug(value):
+    if not valid_repo_slug(value):
+        raise argparse.ArgumentTypeError("invalid repo-slug")
+    return value
+
+
+def _ceo_main(argv) -> int:
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    fs = sub.add_parser("fleet-status", allow_abbrev=False)
+    fs.add_argument("--json", action="store_true")
+    cn = sub.add_parser("ceo-notice", allow_abbrev=False)
+    group = cn.add_mutually_exclusive_group(required=True)
+    group.add_argument("--repo-slug", type=_ceo_slug, default=None)
+    group.add_argument("--all-live", action="store_true")
+    ns = ap.parse_args(argv)
+    root = state_root()
+    if ns.cmd == "fleet-status":
+        report = fleet_report(root, time.time())
+        print(json.dumps(report, separators=(",", ":")) if ns.json else fleet_text(report))
+        return 0
+    if ns.all_live:
+        now = time.time()
+        targets = [s for s in fleet_repo_slugs(root) if owner_lease(root / s, now) == "live"]
+    else:
+        targets = [ns.repo_slug]
+    own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
+    sent = 0
+    for slug in targets:
+        if not fleet_repo_ok(root, slug):
+            reason = "not-a-repo"
+        else:
+            reason = deliver_wake(root / slug, "ceo", CEO_WAKE_EVENT, own_socket=own_socket)
+        sent += reason == "sent"
+        print(f"notice: {slug} {reason}")
+    print(f"notices: {sent}/{len(targets)}")
+    return 0
+
+
 def _main(argv=None) -> int:
-    import argparse
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args and args[0] in ("fleet-status", "ceo-notice"):
+        return _ceo_main(args)
 
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)

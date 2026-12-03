@@ -16,6 +16,12 @@ Only the Stop/Notification hook (`herdr_worker_status.py`, via
 - `blocked` -- an approval/question Notification fired.
 - `review-stopped` -- Stop hook fired for a `review` role workspace.
 
+`ceo-notice` is a CEO-only wake event. It is never appended to `events.jsonl`
+and no worker hook can send it: only the `ceo-notice` core verb sends it, as
+the closed-vocabulary line `herdr-wake v=1 repo=<slug> workspace=ceo
+event=ceo-notice ts=<n> nonce=<hex>`. A director treats it as any wake
+(`references/ceo.md`).
+
 No code appends `kickoff`, `phase-advanced`, `review-dispatched`,
 `completed`, `paused`, `failed`, `changes-requested`, `reviewed`,
 `abandoned`, or `merged` as log records. Those names appear only as the
