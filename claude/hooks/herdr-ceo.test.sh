@@ -14,7 +14,8 @@ AGENT="$PWD/claude/agents/ceo.md"
 if command -v uv >/dev/null 2>&1; then
     PY=$(uv run --python '>=3.11' --no-project --offline --no-cache python -c 'import sys; print(sys.executable)')
 else
-    PY=python3
+    PY=$(command -v python3) || { echo "herdr-ceo.test.sh: no uv and no python3 on PATH" >&2; exit 1; }
+    "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "herdr-ceo.test.sh: $PY is older than 3.11" >&2; exit 1; }
 fi
 A40=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 B40=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
