@@ -720,7 +720,7 @@ mkdir -p "$SBHOME/Git/personal/repo" "$SBHOME/Git/work/proj2"
 git init -q "$SBHOME/Git/personal/repo"
 ceo_settings() {    # ceo_settings <account_root> <deny list>
     core="$1/hooks/herdr_orch_core.py"
-    printf '%s' '{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$2"']},"hooks":{"PreToolUse":[{"matcher":"Bash|mcp__.*","hooks":[{"type":"command","command":"python3 '"$1"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
+    printf '%s' '{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$2"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 '"$1"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
 }
 rec="$TMP/rec"; : >"$rec"
 RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
@@ -751,6 +751,44 @@ if [ "$rc" = 2 ] && [ ! -s "$rec" ] && grep -q 'neither personal nor work' "$TMP
 else
     fail "ceo refuses an unknown account (rc=$rc)"
 fi
+
+# literal deny entries and matcher, not rebuilt with the launcher's expression
+: >"$rec"
+RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+    zsh -c "cd '$SBHOME/Git/work' && source '$REPO/$ACCT' && ceo" >/dev/null 2>&1
+ceo_argv="$(cat "$rec")"
+ceo_ok=1
+for lit in '"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"' \
+    '"matcher":".*"' '"Read(~/.claude/**)","Read(~/Git/personal/**)"'; do
+    case "$ceo_argv" in *"$lit"*) ;; *) ceo_ok=0; ceo_missing="$lit" ;; esac
+done
+if [ "$ceo_ok" = 1 ]; then
+    pass "ceo settings hold the literal deny entries and the catch-all matcher"
+else
+    fail "ceo settings hold the literal deny entries and the catch-all matcher (missing $ceo_missing)"
+fi
+for flag in --personal -C --cd; do
+    : >"$rec"
+    RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+        zsh -c "cd '$SBHOME/Git/work' && source '$REPO/$ACCT' && ceo $flag $SBHOME/Git/personal" >/dev/null 2>"$TMP/err"
+    rc=$?
+    if [ "$rc" = 2 ] && [ ! -s "$rec" ] && [ "$(wc -l <"$TMP/err" | tr -d ' ')" = 1 ] && grep -q -e "$flag" "$TMP/err"; then
+        pass "ceo refuses $flag with one reason line"
+    else
+        fail "ceo refuses $flag with one reason line (rc=$rc)"
+    fi
+done
+for flag in --personal=1 -C=$SBHOME/Git/personal --cd=$SBHOME/Git/personal; do
+    : >"$rec"
+    RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+        zsh -c "cd '$SBHOME/Git/work' && source '$REPO/$ACCT' && ceo $flag" >/dev/null 2>"$TMP/err"
+    rc=$?
+    if [ "$rc" = 2 ] && [ ! -s "$rec" ]; then
+        pass "ceo refuses ${flag%%=*}= form"
+    else
+        fail "ceo refuses ${flag%%=*}= form (rc=$rc)"
+    fi
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

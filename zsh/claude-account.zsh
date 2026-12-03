@@ -228,6 +228,14 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
         return 2
     fi
     local scope kind root arg core settings
+    for arg in "$@"; do
+        case "$arg" in
+            --personal|--personal=*|-C|-C*|--cd|--cd=*)
+                echo "[X] ceo: $arg would run a different account than the folder's; cd to the account folder instead." >&2
+                return 2
+                ;;
+        esac
+    done
     scope="$(workflow_account_scope "$PWD" claude)" || {
         echo "[X] ceo: could not resolve the Claude account for this folder." >&2
         return 2
@@ -244,7 +252,7 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
             ;;
     esac
     core="$root/hooks/herdr_orch_core.py"
-    settings='{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$deny"']},"hooks":{"PreToolUse":[{"matcher":"Bash|mcp__.*","hooks":[{"type":"command","command":"python3 '"$root"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
+    settings='{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$deny"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 '"$root"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
     local -a mode=(--permission-mode default)
     for arg in "$@"; do
         [[ "$arg" == --permission-mode || "$arg" == --permission-mode=* ]] && mode=()

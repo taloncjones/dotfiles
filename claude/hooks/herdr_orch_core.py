@@ -6584,7 +6584,7 @@ def _fleet_tasks(rd, payload_root):
         except Exception:  # noqa: BLE001 -- one bad record never fails the report
             unreadable += 1
             continue
-        tasks.append({"task_id": task["task_id"], "status": task.get("status") or "unknown",
+        tasks.append({"task_id": task["task_id"], "status": _fleet_status(task.get("status") or "unknown"),
                       "action": action, "since": since})
     tasks.sort(key=lambda t: (t["since"] is None, t["since"] or "", t["task_id"]))
     return tasks, unreadable
@@ -6599,7 +6599,8 @@ def fleet_report(root, now) -> dict:
         lease = owner_lease(rd, now)
         tasks, unreadable = _fleet_tasks(rd, payload_root)
         try:
-            asks = [{"id": a["id"], "task": a["task"] or "repo-wide", "question": a["question"]}
+            asks = [{"id": _fleet_clean(a["id"]), "task": _fleet_clean(a["task"] or "repo-wide"),
+                     "question": a["question"]}
                     for a in live_asks(rd)]
         except (OSError, ValueError):
             asks = None
@@ -6609,6 +6610,20 @@ def fleet_report(root, now) -> dict:
                       "attention": ["director-down"] if lease != "live" and pending else [],
                       "tasks": tasks, "asks": asks})
     return {"root": str(root), "repos": repos}
+
+
+FLEET_STATUSES = frozenset({"kickoff", "in-progress", "blocked", "completed", "review-dispatched",
+                            "changes-requested", "reviewed", "failed", "abandoned", "merged",
+                            "pr-open-pending-merge", "paused", "unknown"})
+
+
+def _fleet_clean(value) -> str:
+    """Escape control characters so a record field cannot add or alter a report line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(value))
+
+
+def _fleet_status(value) -> str:
+    return value if isinstance(value, str) and value in FLEET_STATUSES else f"unknown({_fleet_clean(value)})"
 
 
 def fleet_text(report) -> str:
@@ -6623,9 +6638,9 @@ def fleet_text(report) -> str:
         lines.append(head)
         for t in r["tasks"]:
             lines.append(f"  task {t['task_id']} status={t['status']} action={t['action']} "
-                         f"since={t['since'] or 'unknown'}")
+                         f"since={_fleet_clean(t['since'] or 'unknown')}")
         for a in r["asks"] or []:
-            first = (a["question"].splitlines() or [""])[0][:120]
+            first = _fleet_clean((str(a["question"]).splitlines() or [""])[0][:120])
             lines.append(f"  ask {a['id']} task={a['task']} question={first}")
     lines.append(f"repos: {len(report['repos'])}")
     return "\n".join(lines)
