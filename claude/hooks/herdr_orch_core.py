@@ -6612,6 +6612,7 @@ def fleet_report(root, now) -> dict:
     return {"root": str(root), "repos": repos}
 
 
+# Open statuses from references/state-layout.md, plus pr-open-pending-merge, paused and unknown.
 FLEET_STATUSES = frozenset({"kickoff", "in-progress", "blocked", "completed", "review-dispatched",
                             "changes-requested", "reviewed", "failed", "abandoned", "merged",
                             "pr-open-pending-merge", "paused", "unknown"})

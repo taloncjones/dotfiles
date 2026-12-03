@@ -36,12 +36,19 @@ repository path, a runtime or an account.
 
 - Core verbs cannot reach the other account's state root: no flag selects one.
 - `claude/hooks/ceo_guard.py`, installed by `ceo()` as a session PreToolUse
-  hook, refuses every Bash command except the four exact verb forms and every
-  `mcp__` tool, whatever the inherited allow rules or permission mode.
+  hook, admits only `Read`, `Glob`, `Grep` and the four exact Bash verb forms
+  and refuses every other tool, whatever the inherited allow rules or
+  permission mode.
+- `ceo()` adds twelve session deny rules (`Agent`, `Monitor`, `Workflow`,
+  `RemoteTrigger`, `CronCreate`, `Artifact`, `WebFetch`, `WebSearch`,
+  `EnterWorktree`, `Edit`, `Write`, `NotebookEdit`).
+- `ceo()` refuses `--personal`, `-C`, `--cd`, `--settings`, `--agent` and
+  `--setting-sources`, and their `=` forms, with exit 2.
 - `ceo()` denies `Read` of the other account's directories. The work CEO
   cannot read `~/.claude/**` or `~/Git/personal/**`; the personal CEO cannot
   read `~/.claude-work/**`.
-- `Edit`, `Write`, `NotebookEdit` and `SendMessage` are removed from the agent.
+- `claude/agents/ceo.md` `disallowedTools` lists `Edit`, `Write`, `NotebookEdit`,
+  `SendMessage`, `Agent`, `Monitor`, `Workflow`, `RemoteTrigger` and `WebFetch`.
 - Not guaranteed: a session started without `ceo()` (a bare `claude --agent
   ceo`) has no guard or deny rules. The OS user can read both roots, so the
   isolation is by tool controls, not by the file system.

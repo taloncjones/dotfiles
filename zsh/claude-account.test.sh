@@ -790,5 +790,26 @@ for flag in --personal=1 -C=$SBHOME/Git/personal --cd=$SBHOME/Git/personal; do
     fi
 done
 
+for flag in --settings --agent --setting-sources; do
+    : >"$rec"
+    RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+        zsh -c "cd '$SBHOME/Git/work' && source '$REPO/$ACCT' && ceo $flag x" >/dev/null 2>"$TMP/err"
+    rc=$?
+    if [ "$rc" = 2 ] && [ ! -s "$rec" ] && [ "$(wc -l <"$TMP/err" | tr -d ' ')" = 1 ] && grep -q -e "$flag" "$TMP/err"; then
+        pass "ceo refuses $flag with one reason line"
+    else
+        fail "ceo refuses $flag with one reason line (rc=$rc)"
+    fi
+    : >"$rec"
+    RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+        zsh -c "cd '$SBHOME/Git/work' && source '$REPO/$ACCT' && ceo $flag=x" >/dev/null 2>"$TMP/err"
+    rc=$?
+    if [ "$rc" = 2 ] && [ ! -s "$rec" ]; then
+        pass "ceo refuses $flag= form"
+    else
+        fail "ceo refuses $flag= form (rc=$rc)"
+    fi
+done
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

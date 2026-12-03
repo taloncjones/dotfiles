@@ -234,6 +234,10 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
                 echo "[X] ceo: $arg would run a different account than the folder's; cd to the account folder instead." >&2
                 return 2
                 ;;
+            --settings|--settings=*|--agent|--agent=*|--setting-sources|--setting-sources=*)
+                echo "[X] ceo: $arg would replace the guard settings or the ceo agent." >&2
+                return 2
+                ;;
         esac
     done
     scope="$(workflow_account_scope "$PWD" claude)" || {
