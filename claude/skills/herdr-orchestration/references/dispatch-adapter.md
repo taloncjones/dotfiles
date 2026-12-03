@@ -199,17 +199,20 @@ dispatches a first gate or a re-dispatch in one command.
 
 - `--owner-override <decision-id>` (ship only; refused for review) passes the id to
   `render-brief`, which needs a live owner-sourced decision for the task whose
-  text starts with `owner-override:content-filter:#<pr>` (followed by a space or
-  the end of the text; a denial that quotes the token or a glued prefix does not
+  text starts with `owner-override:content-filter:#<pr>` (followed by one space or
+  the end of the text, never a tab or newline; a denial that quotes the token or a glued prefix does not
   count) and an earlier ship gate on the PR with a digest-bound Codex
   content-filter refusal. The director cannot grant it without that owner
   decision. Record an owner's affirmative answer with the token at the start of
   the `note-decision --text`; never add it to a denial or an unrelated answer.
   A later denial does not revoke a live grant: `retire-decision` is the only
   revocation. A delta over a run that used the override (also through a chain
-  of deltas) is refused once the grant is retired; run a full gate.
+  of up to four reports) is refused once the grant is retired; run a full gate.
   `render-brief` refuses a ship focus file that names either override directive
-  anywhere in a line, and `merge-ready` fails with code `override` when the
+  anywhere in a line, even in prose: describe the override in the focus file
+  without the directive names. It also refuses a task title, branch or worktree
+  with a line break, and a brief whose directive lines differ from those the
+  override supplied. `merge-ready` fails with code `override` when the
   report's `expected.owner_override` decision differs from the ship brief's
   `herdr-ship-owner-override:` id, or when only one of them has one.
 

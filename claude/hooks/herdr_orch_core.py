@@ -883,6 +883,7 @@ def github_owner_repo(url):
 
 OVERRIDE_DIRECTIVES = ("herdr-ship-owner-override", "herdr-ship-override-attempt")
 OVERRIDE_SEATS = ("codex", "breaker")
+DELTA_CHAIN_CAP = 4
 
 
 def _sha256_or_none(path):
@@ -893,10 +894,14 @@ def _sha256_or_none(path):
 
 
 def override_grant_token(pr_number):
-    """The one accepted grant form: a decision's text must start with this token,
-    followed by whitespace or the end of the text. A quoting denial or a glued
-    prefix does not match. Revoke a live grant with retire-decision only."""
     return f"owner-override:content-filter:#{int(pr_number)}"
+
+
+def override_grant_pattern(pr_number):
+    """The one accepted grant form: the decision text starts with the token, then a
+    single space or the end of the text (no tab or newline). A quoting denial or a
+    glued prefix does not match. Revoke a live grant with retire-decision only."""
+    return re.compile(re.escape(override_grant_token(pr_number)) + r"(?: |\Z)")
 
 
 def _override_grant_refusal(rd, record, decision_id):
@@ -909,7 +914,7 @@ def _override_grant_refusal(rd, record, decision_id):
     if entry.get("source") != "owner" or entry.get("task") != record["task_id"]:
         return f"decision {decision_id} is not an owner decision for task {record['task_id']}"
     token = override_grant_token(record["pr_number"])
-    if not re.match(re.escape(token) + r"(?:\s|$)", str(entry.get("text"))):
+    if not override_grant_pattern(record["pr_number"]).match(str(entry.get("text"))):
         return f"owner decision {decision_id} does not carry the grant token {token}"
     return None
 
@@ -977,24 +982,31 @@ def _owner_override_lines(rd, record, decision_id):
 def _delta_override_refusal(rd, record, prior_handoff):
     """Why a delta over this prior handoff must be a full gate instead, or None (R14).
 
-    Scans the prior report's seats and, for a delta report, the full report its
-    pinned copy holds, so a chain of deltas cannot inherit a withdrawn grant."""
+    Follows delta pins up to DELTA_CHAIN_CAP reports and scans every report's seats,
+    so a chain of deltas cannot inherit a withdrawn grant."""
     unreadable = f"the prior report of {prior_handoff} is unreadable or changed; run a full gate"
+    too_deep = f"the delta chain behind {prior_handoff} is deeper than {DELTA_CHAIN_CAP} levels; run a full gate"
+    seat_sets = []
     try:
         ship = json.loads(findings_bytes(prior_handoff, state_root()).decode("utf-8"))
         report_path = Path(ship["report_path"]).resolve()
         if _sha256_or_none(report_path) != ship["report_sha256"]:
             return unreadable
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        reports = [report]
-        if isinstance(report, dict) and report.get("class") == "delta":
+        seen = set()
+        while True:
+            if report_path in seen or len(seen) >= DELTA_CHAIN_CAP:
+                return too_deep
+            seen.add(report_path)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            seat_sets.append(report["seats"])
+            if report.get("class") != "delta":
+                break
             pin = report["delta"]["prior_report"]
-            full_path = (report_path.parent / pin["artifact"]).resolve()
-            full_path.relative_to(report_path.parent)
-            if _sha256_or_none(full_path) != pin["sha256"]:
+            next_path = (report_path.parent / pin["artifact"]).resolve()
+            next_path.relative_to(report_path.parent)
+            if _sha256_or_none(next_path) != pin["sha256"]:
                 return unreadable
-            reports.append(json.loads(full_path.read_text(encoding="utf-8")))
-        seat_sets = [r["seats"] for r in reports]
+            report_path = next_path
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return unreadable
     for seats in seat_sets:
@@ -1072,6 +1084,9 @@ def render_brief(rd, record, ns, repo_root):
     _require(ns.prd_cap is None or ns.prd_cap >= 1, "--prd-cap must be at least 1")
     for key in ("worktree", "branch", "base_ref", "base_sha", "title", "workspace_id"):
         _require(_nonempty_str(record.get(key)), f"task record lacks {key}")
+    if ns.phase == "ship":
+        for key in ("title", "branch", "worktree"):
+            _require(not re.search(r"[\r\n]", record[key]), f"task record {key} holds a line break; a ship brief refuses it")
     blocks = brief_blocks(BRIEF_TEMPLATE_PATH.read_text(encoding="utf-8"))
     needed = (*spec["blocks"], spec["lessons"], "lessons", "opt-in-granted", "opt-in-withheld")
     if ns.phase == "ship":
@@ -1139,7 +1154,13 @@ def render_brief(rd, record, ns, repo_root):
     left = set(BRIEF_TOKEN_RE.findall(text)) - exempt - {"<task-body>"}
     _require(not left, f"brief template left unfilled tokens: {', '.join(sorted(left))}")
     body = "\n\n".join(part for part in (focus, todo) if part)
-    return agent, text.replace("<task-body>", body, 1) + "\n"
+    text = text.replace("<task-body>", body, 1) + "\n"
+    if ns.phase == "ship":
+        directive_re = re.compile(r"(?m)^(?:" + "|".join(OVERRIDE_DIRECTIVES) + "):")
+        supplied = len(directive_re.findall(values["tier-lines"]))
+        _require(len(directive_re.findall(text)) == supplied,
+                 "the ship brief holds an override directive line that --owner-override did not supply")
+    return agent, text
 
 
 def branch_name(user: str, task_id: str, slug: str) -> str:
