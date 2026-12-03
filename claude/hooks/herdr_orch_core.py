@@ -885,11 +885,18 @@ OVERRIDE_DIRECTIVES = ("herdr-ship-owner-override", "herdr-ship-override-attempt
 OVERRIDE_SEATS = ("codex", "breaker")
 
 
-def _file_sha256(path):
+def _sha256_or_none(path):
     try:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
     except OSError:
         return None
+
+
+def override_grant_token(pr_number):
+    """The one accepted grant form: a decision's text must start with this token,
+    followed by whitespace or the end of the text. A quoting denial or a glued
+    prefix does not match. Revoke a live grant with retire-decision only."""
+    return f"owner-override:content-filter:#{int(pr_number)}"
 
 
 def _override_grant_refusal(rd, record, decision_id):
@@ -901,8 +908,8 @@ def _override_grant_refusal(rd, record, decision_id):
         return f"owner decision {decision_id} is not a live decision"
     if entry.get("source") != "owner" or entry.get("task") != record["task_id"]:
         return f"decision {decision_id} is not an owner decision for task {record['task_id']}"
-    token = f"owner-override:content-filter:#{int(record['pr_number'])}"
-    if not re.search(re.escape(token) + r"(?!\d)", entry["text"]):
+    token = override_grant_token(record["pr_number"])
+    if not re.match(re.escape(token) + r"(?:\s|$)", str(entry.get("text"))):
         return f"owner decision {decision_id} does not carry the grant token {token}"
     return None
 
@@ -923,7 +930,7 @@ def _refused_seats(rd, record):
             continue
         if not isinstance(ship, dict) or ship.get("pr_number") != int(record["pr_number"]):
             continue
-        report_sha = _file_sha256(report_path)
+        report_sha = _sha256_or_none(report_path)
         if report_sha is None or report_sha != ship.get("report_sha256"):
             continue
         try:
@@ -942,7 +949,7 @@ def _refused_seats(rd, record):
                 payload = json.loads(attempt.read_text(encoding="utf-8"))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            attempt_sha = _file_sha256(attempt)
+            attempt_sha = _sha256_or_none(attempt)
             if attempt_sha != entry.get("sha256") or not detector(payload):
                 continue
             if seat not in found or written >= found[seat][0]:
@@ -968,22 +975,36 @@ def _owner_override_lines(rd, record, decision_id):
 
 
 def _delta_override_refusal(rd, record, prior_handoff):
-    """Refuse a delta over an owner-override run whose grant is no longer live (R14)."""
+    """Why a delta over this prior handoff must be a full gate instead, or None (R14).
+
+    Scans the prior report's seats and, for a delta report, the full report its
+    pinned copy holds, so a chain of deltas cannot inherit a withdrawn grant."""
+    unreadable = f"the prior report of {prior_handoff} is unreadable or changed; run a full gate"
     try:
         ship = json.loads(findings_bytes(prior_handoff, state_root()).decode("utf-8"))
-        report_path = Path(ship["report_path"])
-        if _file_sha256(report_path) != ship["report_sha256"]:
-            return None
-        seats = json.loads(report_path.read_text(encoding="utf-8"))["seats"]
+        report_path = Path(ship["report_path"]).resolve()
+        if _sha256_or_none(report_path) != ship["report_sha256"]:
+            return unreadable
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        reports = [report]
+        if isinstance(report, dict) and report.get("class") == "delta":
+            pin = report["delta"]["prior_report"]
+            full_path = (report_path.parent / pin["artifact"]).resolve()
+            full_path.relative_to(report_path.parent)
+            if _sha256_or_none(full_path) != pin["sha256"]:
+                return unreadable
+            reports.append(json.loads(full_path.read_text(encoding="utf-8")))
+        seat_sets = [r["seats"] for r in reports]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-    for seat in seats.values() if isinstance(seats, dict) else ():
-        sub = seat.get("codex_substitute") if isinstance(seat, dict) else None
-        if isinstance(sub, dict) and sub.get("reason") == "content_filter":
-            refusal = _override_grant_refusal(rd, record, sub.get("decision"))
-            if refusal is not None:
-                return (f"the prior run used owner override {sub.get('decision')} and its grant is "
-                        f"no longer live ({refusal}); run a full gate")
+        return unreadable
+    for seats in seat_sets:
+        for seat in seats.values() if isinstance(seats, dict) else ():
+            sub = seat.get("codex_substitute") if isinstance(seat, dict) else None
+            if isinstance(sub, dict) and sub.get("reason") == "content_filter":
+                refusal = _override_grant_refusal(rd, record, sub.get("decision"))
+                if refusal is not None:
+                    return (f"the prior run used owner override {sub.get('decision')} and its grant is "
+                            f"no longer live ({refusal}); run a full gate")
     return None
 
 
@@ -1065,7 +1086,7 @@ def render_brief(rd, record, ns, repo_root):
     _require(AGENT_NAME_RE.fullmatch(agent), f"agent name {agent!r} is not a valid herdr name")
     focus = Path(ns.focus_file).read_text(encoding="utf-8").strip() if ns.focus_file else ""
     if ns.phase == "ship":
-        _require(not any(line.lstrip().startswith(OVERRIDE_DIRECTIVES) for line in focus.splitlines()),
+        _require(not any(token in focus.lower() for token in OVERRIDE_DIRECTIVES),
                  "the focus file may not carry a herdr-ship-owner-override or "
                  "herdr-ship-override-attempt directive; pass --owner-override")
     todo = None
@@ -6496,6 +6517,26 @@ def _file_sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _override_brief_mismatch(rd, task, task_id, launch, expected):
+    """Why the report's owner-override decision differs from the ship brief's, or None."""
+    claimed = expected.get("owner_override")
+    claimed = claimed.get("decision") if isinstance(claimed, dict) else None
+    rows = task.get("workers") if isinstance(task.get("workers"), list) else []
+    agents = [r.get("agent") for r in rows if isinstance(r, dict)
+              and r.get("phase") == "ship" and r.get("launch_id") == launch]
+    briefed = set()
+    for agent in agents:
+        try:
+            text = read_payload_text(Path(rd) / "tasks" / f"{task_id}.{agent}.brief.md")
+        except (OSError, ValueError, TypeError):
+            continue
+        briefed.update(re.findall(r"(?m)^herdr-ship-owner-override: (\S+)[ \t]*$", text))
+    if briefed == ({claimed} if claimed else set()):
+        return None
+    return (f"the report's owner override {claimed!r} does not match the ship brief's "
+            f"{sorted(briefed) or 'none'}")
+
+
 def merge_ready(rd, repo_slug, task_id, pr, repo, runtime="claude", personal=False):
     """Every director-merge precondition for one task (spec R2). Writes no ref or state."""
     reasons = []
@@ -6567,6 +6608,9 @@ def merge_ready(rd, repo_slug, task_id, pr, repo, runtime="claude", personal=Fal
     if not same:
         fail("hash", "report or expected identity changed after the handoff")
         return out
+    mismatch = _override_brief_mismatch(rd, task, task_id, launch, expected)
+    if mismatch:
+        fail("override", mismatch)
     # baseRefOid can lag the branch by hours; the live base is origin's tip.
     base_tip = None
     try:

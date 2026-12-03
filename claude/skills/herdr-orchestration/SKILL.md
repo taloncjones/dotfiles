@@ -723,7 +723,7 @@ pins, on this head or an earlier one, has a verdict other than `APPROVE`, whatev
 `--owner-override <decision-id>` runs the Codex seats on Claude after a Codex
 content-filter refusal in an earlier gate on the PR. It needs a live
 owner decision whose `note-decision` text starts with
-`owner-override:content-filter:#<pr>` (`references/dispatch-adapter.md`).
+`owner-override:content-filter:#<pr>` and a space (`references/dispatch-adapter.md`).
 Every ship brief is the text `dispatch-gate` renders from the `brief:ship`
 block of `references/brief-template.md`; never hand-write a ship brief or
 copy one from another task.
