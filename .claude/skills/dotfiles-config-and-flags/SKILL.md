@@ -197,12 +197,13 @@ pane docks beside the transcript and auto-opens only in fullscreen.
 
 Template `env` block sets two knobs for every session:
 `CLAUDE_CODE_DISABLE_TELEMETRY=1` and `CLAUDE_CODE_DISABLE_SHIP=1` (Claude
-Code CLI 2.1.331+). The second turns off the built-in `/ship` (and
-`/steward`) so the repo `ship` skill keeps its name and loads without a
-"Not loaded" warning; the documented `skillOverrides` `ship-local: off`
-alternative lives in managed settings, so the env var is preferred. It previously also set
-`ECC_CONTEXT_MONITOR_COST_WARNINGS=0` for the now-retired ECC plugin; that
-key is gone. The top-level
+Code CLI 2.1.331+). The second turns off the built-in `/ship` so the repo
+`ship` skill keeps its name and loads without a "Not loaded" warning. The
+Claude Code docs section "Turn off /ship and /steward" also covers
+`/steward`. Its `skillOverrides` `ship-local: off` alternative is documented
+for managed settings, so the env var is preferred. The template `env` block
+previously also set `ECC_CONTEXT_MONITOR_COST_WARNINGS=0` for the
+now-retired ECC plugin; that key is gone. The top-level
 `model=fable[1m]` is the default for new sessions: family aliases
 (`fable`, `opus`, `sonnet`, `haiku`, optionally suffixed `[1m]`) resolve to the
 newest release of that family, so no session setting names a model version.
