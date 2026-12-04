@@ -42,7 +42,7 @@ def is_regenerable(root, rel):
     parts = rel.rstrip("/").split("/")
     if parts[0] == "docs":
         return False
-    if parts[0] in CACHE_DIRS:
+    if CACHE_DIRS.intersection(parts):
         return True
     for i, p in enumerate(parts):
         if p == "target" and os.path.isfile(os.path.join(root, *parts[:i], "Cargo.toml")):
