@@ -220,3 +220,46 @@ function director() {    # director() launches the herdr director with inbound m
         claude --agent director "${guard[@]}" --settings '{"crossSessionInbound":"accept","autoCompactWindow":350000}' "${fleet[@]}" "${mode[@]}" "${afk[@]}" "${args[@]}"
     )
 }
+
+function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) through claude() with a Bash guard and per-account deny rules. ex: $ cd ~/Git/work && ceo
+    emulate -L zsh
+    if command git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "[X] ceo: run from a folder above your repositories, not inside one." >&2
+        return 2
+    fi
+    local scope kind root arg core settings
+    for arg in "$@"; do
+        case "$arg" in
+            --personal|--personal=*|-C|-C*|--cd|--cd=*)
+                echo "[X] ceo: $arg would run a different account than the folder's; cd to the account folder instead." >&2
+                return 2
+                ;;
+            --settings|--settings=*|--agent|--agent=*|--setting-sources|--setting-sources=*)
+                echo "[X] ceo: $arg would replace the guard settings or the ceo agent." >&2
+                return 2
+                ;;
+        esac
+    done
+    scope="$(workflow_account_scope "$PWD" claude)" || {
+        echo "[X] ceo: could not resolve the Claude account for this folder." >&2
+        return 2
+    }
+    kind="$(workflow_scope_field "$scope" kind)" || return 2
+    root="$(workflow_scope_field "$scope" account_root)" || return 2
+    local deny
+    case "$kind" in
+        personal) deny='"Read(~/.claude-work/**)"' ;;
+        work) deny='"Read(~/.claude/**)","Read(~/Git/personal/**)"' ;;
+        *)
+            echo "[X] ceo: account kind '$kind' is neither personal nor work." >&2
+            return 2
+            ;;
+    esac
+    core="$root/hooks/herdr_orch_core.py"
+    settings='{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$deny"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 '"$root"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
+    local -a mode=(--permission-mode default)
+    for arg in "$@"; do
+        [[ "$arg" == --permission-mode || "$arg" == --permission-mode=* ]] && mode=()
+    done
+    claude --agent ceo "${mode[@]}" --settings "$settings" "$@"
+}

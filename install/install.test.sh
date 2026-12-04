@@ -86,5 +86,170 @@ assert "link.sh links op-env into ~/bin" \
 assert "link.sh links setup-op into ~/bin" \
     rg -q -F 'ln -sf "$DOTFILEDIR"/bin/setup-op "$HOME"/bin/setup-op' install/common/link.sh
 
+# zsh.sh runs against stubbed uname, brew, cat, sudo and chsh; PATH is pinned so
+# the real sudo, chsh and /etc/shells are never reached.
+# args: kernel arch brew_body(empty = no brew) shell shells_fixture_content
+run_zsh() {
+    zt=$(mktemp -d) || return 1
+    mkdir "$zt/bin"
+    printf '%s\n' "$5" >"$zt/shells-fixture"
+    printf '#!/bin/sh\nif [ "$1" = /etc/shells ]; then exec /bin/cat "%s/shells-fixture"; fi\nexec /bin/cat "$@"\n' "$zt" >"$zt/bin/cat"
+    printf '#!/bin/sh\n/bin/cat >>"%s/shells-append"\necho sudo >>"%s/sudo"\n' "$zt" "$zt" >"$zt/bin/sudo"
+    printf '#!/bin/sh\necho "$*" >>"%s/chsh"\n' "$zt" >"$zt/bin/chsh"
+    printf '#!/bin/sh\nif [ "$1" = -m ]; then echo %s; else echo %s; fi\n' "$2" "$1" >"$zt/bin/uname"
+    if [ -n "$3" ]; then
+        printf '#!/bin/sh\n%s\n' "$3" >"$zt/bin/brew"
+    fi
+    chmod +x "$zt"/bin/*
+    PATH="$zt/bin:/usr/bin:/bin" SHELL="$4" /bin/bash install/common/zsh.sh >"$zt/out" 2>&1
+}
+
+zsh_chsh_got() {
+    run_zsh "$@" || return 1
+    r=0
+    grep -qx -- "-s $ZSH_WANT" "$zt/chsh" || r=1
+    rm -rf "$zt"
+    return "$r"
+}
+
+zsh_case_prefix_chsh() {
+    ZSH_WANT=/opt/custombrew/bin/zsh zsh_chsh_got Linux x86_64 'echo /opt/custombrew' /bin/false '/bin/bash'
+}
+zsh_case_prefix_append() {
+    run_zsh Linux x86_64 'echo /opt/custombrew' /bin/false '/bin/bash' || return 1
+    r=0
+    grep -qx -- /opt/custombrew/bin/zsh "$zt/shells-append" || r=1
+    rm -rf "$zt"
+    return "$r"
+}
+zsh_case_no_brew() {
+    if PATH="/usr/bin:/bin" command -v brew >/dev/null 2>&1; then return 1; fi
+    ZSH_WANT=/home/linuxbrew/.linuxbrew/bin/zsh zsh_chsh_got Linux x86_64 '' /bin/false '/bin/bash'
+}
+zsh_case_brew_empty() {
+    ZSH_WANT=/home/linuxbrew/.linuxbrew/bin/zsh zsh_chsh_got Linux x86_64 'exit 0' /bin/false '/bin/bash'
+}
+zsh_case_brew_fails_silent() {
+    ZSH_WANT=/home/linuxbrew/.linuxbrew/bin/zsh zsh_chsh_got Linux x86_64 'exit 1' /bin/false '/bin/bash'
+}
+zsh_case_brew_fails_output() {
+    ZSH_WANT=/home/linuxbrew/.linuxbrew/bin/zsh zsh_chsh_got Linux x86_64 'echo /opt/bogusbrew; exit 1' /bin/false '/bin/bash'
+}
+zsh_case_macos_arm64() {
+    ZSH_WANT=/opt/homebrew/bin/zsh zsh_chsh_got Darwin arm64 'echo /opt/custombrew' /bin/false '/bin/bash'
+}
+zsh_case_macos_x86() {
+    ZSH_WANT=/usr/local/bin/zsh zsh_chsh_got Darwin x86_64 'echo /opt/custombrew' /bin/false '/bin/bash'
+}
+zsh_case_skip_chsh() {
+    run_zsh Linux x86_64 'echo /opt/custombrew' /opt/custombrew/bin/zsh '/bin/bash' || return 1
+    r=0
+    [ ! -e "$zt/chsh" ] || r=1
+    rm -rf "$zt"
+    return "$r"
+}
+zsh_case_skip_append() {
+    run_zsh Linux x86_64 'echo /opt/custombrew' /bin/false '/opt/custombrew/bin/zsh' || return 1
+    r=0
+    [ ! -e "$zt/sudo" ] || r=1
+    [ -e "$zt/chsh" ] || r=1
+    rm -rf "$zt"
+    return "$r"
+}
+
+assert "zsh.sh on Linux passes the brew prefix zsh to chsh" zsh_case_prefix_chsh
+assert "zsh.sh on Linux appends the brew prefix zsh to /etc/shells" zsh_case_prefix_append
+assert "zsh.sh on Linux falls back to linuxbrew zsh without brew" zsh_case_no_brew
+assert "zsh.sh on Linux falls back when brew --prefix prints nothing" zsh_case_brew_empty
+assert "zsh.sh on Linux falls back when brew --prefix fails silently" zsh_case_brew_fails_silent
+assert "zsh.sh on Linux falls back when brew --prefix fails with output" zsh_case_brew_fails_output
+assert "zsh.sh on macOS arm64 keeps /opt/homebrew zsh" zsh_case_macos_arm64
+assert "zsh.sh on macOS x86_64 keeps /usr/local zsh" zsh_case_macos_x86
+assert "zsh.sh skips chsh when SHELL already matches" zsh_case_skip_chsh
+assert "zsh.sh skips the /etc/shells append when the entry exists" zsh_case_skip_append
+
+# defaults.sh: stubbed PlistBuddy; PATH is the stub dir alone so a missed stub cannot touch the machine.
+run_defaults() {
+    dt=$(mktemp -d) || return 1
+    mkdir "$dt/bin" "$dt/home"
+    for c in osascript defaults sysadminctl sudo launchctl mv; do
+        printf '#!/bin/sh\nexit 0\n' >"$dt/bin/$c"
+    done
+    printf '%s\n' '#!/bin/sh' 'PATH=/usr/bin:/bin' 'printf "%s\n" "$2" >>"$PB_LOG"' \
+        '[ -e "$PB_KEYS.fail" ] && exit 1' 'set -- $2' \
+        'case $1 in Set) grep -qxF -- "$2" "$PB_KEYS" || exit 1;; Add) grep -qxF -- "$2" "$PB_KEYS" && exit 1; echo "$2" >>"$PB_KEYS";; *) exit 2;; esac' >"$dt/bin/PlistBuddy"
+    chmod +x "$dt"/bin/*
+    ln -s "$(command -v grep)" "$dt/bin/grep"
+    : >"$dt/keys"
+    [ -z "$1" ] || printf '%s\n' "$1" >"$dt/keys"
+    [ -z "$2" ] || : >"$dt/keys.fail"
+    : >"$dt/log"
+}
+defaults_run() {
+    HOME="$dt/home" PATH="$dt/bin" PLISTBUDDY="$dt/bin/PlistBuddy" PB_LOG="$dt/log" PB_KEYS="$dt/keys" \
+        /bin/bash -c 'set -euo pipefail; source install/macos/defaults.sh' >"$dt/out" 2>&1
+}
+DESK=':DesktopViewSettings:IconViewSettings:arrangeBy'
+FK=':FK_StandardViewSettings:IconViewSettings:arrangeBy'
+STD=':StandardViewSettings:IconViewSettings:arrangeBy'
+
+defaults_case_missing_keys() {
+    run_defaults '' '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" "Set $FK grid" "Add $FK string grid" \
+        "Set $STD grid" "Add $STD string grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_existing_keys() {
+    run_defaults "$(printf '%s\n%s\n%s\n' "$DESK" "$FK" "$STD")" '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Set $FK grid" "Set $STD grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_rerun() {
+    run_defaults '' '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    : >"$dt/log"
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Set $FK grid" "Set $STD grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    [ "$(wc -l <"$dt/keys" | tr -d ' ')" = 3 ] || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_partial() {
+    run_defaults "$(printf '%s\n' "$FK")" '' || return 1
+    defaults_run || { rm -rf "$dt"; return 1; }
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" "Set $FK grid" \
+        "Set $STD grid" "Add $STD string grid" >"$dt/want"
+    r=0
+    cmp -s "$dt/want" "$dt/log" || r=1
+    [ "$(wc -l <"$dt/keys" | tr -d ' ')" = 3 ] || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+defaults_case_failure_aborts() {
+    run_defaults '' fail || return 1
+    r=0
+    ! defaults_run || r=1
+    printf '%s\n' "Set $DESK grid" "Add $DESK string grid" >"$dt/want"
+    cmp -s "$dt/want" "$dt/log" || r=1
+    rm -rf "$dt"
+    return "$r"
+}
+
+assert "defaults.sh adds missing Finder keys after Set fails" defaults_case_missing_keys
+assert "defaults.sh uses Set only when Finder keys exist" defaults_case_existing_keys
+assert "defaults.sh rerun is idempotent" defaults_case_rerun
+assert "defaults.sh converges from a partial key state" defaults_case_partial
+assert "defaults.sh aborts when Set and Add both fail" defaults_case_failure_aborts
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

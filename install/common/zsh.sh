@@ -3,7 +3,7 @@
 #
 # Adds Homebrew ZSH to /etc/shells if not present, then sets it as the login shell.
 # Platform-specific paths:
-#   Linux:       /home/linuxbrew/.linuxbrew/bin/zsh
+#   Linux:       $(brew --prefix)/bin/zsh, else /home/linuxbrew/.linuxbrew/bin/zsh
 #   macOS (arm): /opt/homebrew/bin/zsh
 #   macOS (x86): /usr/local/bin/zsh
 
@@ -16,7 +16,8 @@ if [ "$(uname)" == "Darwin" ]; then
         ZSHBREWSHELL="/usr/local/bin/zsh"
     fi
 else
-    ZSHBREWSHELL="/home/linuxbrew/.linuxbrew/bin/zsh"
+    BREW_PREFIX="$(brew --prefix 2>/dev/null)" || BREW_PREFIX=""
+    ZSHBREWSHELL="${BREW_PREFIX:-/home/linuxbrew/.linuxbrew}/bin/zsh"
 fi
 
 # Check if ZSH (installed by Homebrew) is currently in /etc/shells
