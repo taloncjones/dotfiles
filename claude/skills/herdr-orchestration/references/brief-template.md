@@ -710,14 +710,14 @@ Posting, editing the PR, pushing, committing, and merging are not authorized.
 3. Create the launch directory, set co-review's `RUN_DIR` to `<ship_launch_dir>run`
    and `EXPECTED_IDENTITY` to `<ship_launch_dir>run/expected.json`; write every
    artifact path absolute.
-4. Run the `co-review` skill on PR #<pr_number> at <head_sha>. A head behind
+4. Run the `co-review` skill on PR #<pr_number> at <head_sha>; a `herdr-ship-owner-override:` line above means its owner override section applies. A head behind
    the live base is gated on its merge result, which co-review computes; it
    needs no merge. Only if `prepare` reports a merge conflict, do not touch
    the checkout: record verdict INCOMPLETE naming the conflict and go to
    step 5. Never merge the base into the branch. Do not apply fixes; record
    them.
 5. Write `<ship_report>`: PR URL, reviewed head, base values, verdict, seat
-   runtimes, finding counts with one line per blocking finding, and the
+   runtimes (an owner override names its decision and seats), finding counts with one line per blocking finding, and the
    evaluation path. <lessons-step> When the file already exists, carry its
    `## Lessons` lines forward into the new one.
 6. Last, on any terminal gate verdict (APPROVE, CHANGES, INCOMPLETE), write

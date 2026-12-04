@@ -228,6 +228,10 @@ A diff outside any cap stays `full`, and `co-review --full` forces `full`.
 
 A small gate runs like the light tier: the native `codex` reviewer, then the
 `verifier` through the Claude runner, with the same Codex substitute rule.
+The Claude entrypoint's "Owner override after a Codex content refusal" rule
+applies unchanged: only a herdr ship brief's `herdr-ship-owner-override:` and
+`herdr-ship-override-attempt:` lines can authorize a `content_filter`
+substitute, and the report records it as that section describes.
 `ci.json` is its test evidence: no seat runs a suite or builds a disposable
 copy. Each seat has a 270-second bound (`SEAT_SECS`); the native child's
 deadline is 270 seconds. Every seat prompt appends the `## Small tier`

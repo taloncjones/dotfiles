@@ -6433,6 +6433,30 @@ def test_dispatch_gate_ship_render_failure_leaves_the_budget_unspent():
         fx.close()
 
 
+def test_dispatch_gate_passes_the_owner_override_to_the_ship_brief_and_refuses_it_for_review():
+    fx = Fixture()
+    originals = {n: getattr(herdr_dispatch, n) for n in GATE_FNS}
+    herdr_dispatch._gate_split = lambda *a: "w1:p9"
+    herdr_dispatch.launch = lambda **kw: {"status": "launched", "launch_id": "ship-td-a-dddddddddddd"}
+    herdr_dispatch.settle = lambda **kw: {"status": "settled"}
+    renders = []
+    herdr_dispatch._core_step = ship_render(originals["_core_step"], fx, renders)
+    try:
+        head, focus = ship_ready(fx)
+        run_gate(fx, "ship", focus, owner_override="5940b9805e78")
+        args = renders[0]
+        assert args[args.index("--owner-override") + 1] == "5940b9805e78", args
+        try:
+            run_gate(fx, "review", focus, owner_override="5940b9805e78")
+            raise AssertionError("review gate took an owner override")
+        except herdr_dispatch.DispatchError as exc:
+            assert "--owner-override" in str(exc), exc
+    finally:
+        for name, fn in originals.items():
+            setattr(herdr_dispatch, name, fn)
+        fx.close()
+
+
 def deadline_stop(fx):
     """A review_ready task whose review hit its deadline at HEAD: changes-requested, launch retired."""
     head, focus = review_ready(fx)
@@ -8093,6 +8117,7 @@ for name, test in (
     ("dispatch-gate ship refuses a working pinned agent", test_dispatch_gate_ship_refuses_a_working_pinned_agent),
     ("dispatch-gate ship refuses an unknown pinned agent state", test_dispatch_gate_ship_refuses_when_herdr_cannot_say_the_pinned_agent_state),
     ("dispatch-gate ship: a render failure leaves ship_relaunch_head unchanged", test_dispatch_gate_ship_render_failure_leaves_the_budget_unspent),
+    ("dispatch-gate passes the owner override to the ship brief and refuses it for review", test_dispatch_gate_passes_the_owner_override_to_the_ship_brief_and_refuses_it_for_review),
     ("dispatch-gate CLI reaches the function", test_dispatch_gate_cli_reaches_the_function),
     ("dispatch-gate review: --infra-rerun resets a deadline stop and records the budget in one write", test_dispatch_gate_review_infra_rerun_resets_a_deadline_stop_in_one_write),
     ("dispatch-gate review: a third infrastructure re-run at one head refuses and names --owner-approved", test_dispatch_gate_review_third_infra_rerun_refuses_before_any_herdr_call),

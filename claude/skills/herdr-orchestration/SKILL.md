@@ -718,8 +718,13 @@ every such relaunch brief carries `herdr-ship-brief: tier=full`: `dispatch-gate`
 forces it for a stopped run and whenever the handoff of the row `ship_launch_id`
 pins, on this head or an earlier one, has a verdict other than `APPROVE`, whatever `--tier` says. Never on a `current` non-APPROVE handoff
 (section 6a step 0 owns it), except rule (c). Dispatch with
-`python3 "$DISPATCH" dispatch-gate ... --phase ship --focus-file <file> [--tier full|delta --prior-handoff <ship.json>] [--infra-rerun|--owner-approved]`
+`python3 "$DISPATCH" dispatch-gate ... --phase ship --focus-file <file> [--tier full|delta --prior-handoff <ship.json>] [--owner-override <decision-id>] [--infra-rerun|--owner-approved]`
 (`references/auto-actions.md`). Read `references/ship-carry-forward.md` (section "Ship dispatch details") for the tier briefs and relaunch limits before dispatching.
+`--owner-override <decision-id>` runs the Codex seats on Claude after a Codex
+content-filter refusal in an earlier gate on the PR. It needs a live
+owner decision whose `note-decision` text starts with
+`owner-override:content-filter:#<pr>` then one space or the end of text; a focus
+line naming an override token, even in prose, is refused (`references/dispatch-adapter.md`).
 Every ship brief is the text `dispatch-gate` renders from the `brief:ship`
 block of `references/brief-template.md`; never hand-write a ship brief or
 copy one from another task.

@@ -23,6 +23,11 @@ SHA_A = "a" * 40
 SHA_B = "b" * 40
 QUOTA_ATTEMPT = {"runtime": "codex", "status": "error", "result": None,
                  "errors": ["You've hit your usage limit."]}
+FILTER_NOTICE = "This content was flagged for possible cybersecurity risk. Try rephrasing."
+FILTER_ATTEMPT = {"runtime": "codex", "status": "error", "exit_code": 1,
+                  "result": "I will review the frozen change directly",
+                  "errors": [FILTER_NOTICE]}
+OVERRIDE_DECISION = "5940b9805e78"
 LIMIT_NOTICE = "You've hit your session limit \u00b7 resets 3pm"
 SMALL_CAPS = {"max_files": 3, "max_lines": 40, "sensitive_paths": []}
 
@@ -358,6 +363,119 @@ class GateReportTests(unittest.TestCase):
             self._light("diff --git a/README.md b/README.md\n+x\n")
             self.report["seats"]["verifier"]["runtime"] = bad
             self.assertEqual(self.verdict()["verdict"], "INCOMPLETE")
+
+    def _override(self, prior_edit=None):
+        """Put both Codex seats on Claude by owner override, with an earlier refusal each."""
+        self.expected["owner_override"] = {"decision": OVERRIDE_DECISION, "seats": {}}
+        for name in ("codex", "breaker"):
+            self.report["seats"][name]["runtime"] = "claude"
+            attempt = self._write(f"{name}.refused-attempt.json", json.dumps(FILTER_ATTEMPT))
+            prior = {"run_id": "run-0", "repository": "owner/repo", "pr_number": 7,
+                     "seats": {name: {"runtime": "codex", "sha256": attempt["sha256"]}}}
+            if prior_edit:
+                prior_edit(name, prior)
+            prior_ref = self._write(f"{name}.refused-report.json", json.dumps(prior))
+            self.expected["owner_override"]["seats"][name] = {
+                "attempt_sha256": attempt["sha256"], "report_sha256": prior_ref["sha256"]}
+            self.report["seats"][name]["codex_substitute"] = {
+                "reason": "content_filter", "decision": OVERRIDE_DECISION,
+                "attempt": attempt, "prior_report": prior_ref}
+
+    def test_owner_override_content_filter_substitute_approves(self):
+        self._override()
+        result = self.verdict()
+        self.assertEqual(result["verdict"], "APPROVE", result)
+        attempt = self.report["seats"]["codex"]["codex_substitute"]["attempt"]
+        self.assertIn(
+            f"seat codex ran on claude by owner decision {OVERRIDE_DECISION} after a codex "
+            f"content-filter refusal in run run-0: codex.refused-attempt.json "
+            f"sha256={attempt['sha256']}",
+            result["reasons"],
+        )
+
+    def test_owner_override_refuses_without_a_decision(self):
+        no_decision = "seat codex codex_substitute is invalid: no owner decision covers this seat"
+        mismatch = "seat codex codex_substitute is invalid: evidence does not match the owner override"
+        for label, edit, want in (
+            ("missing block", lambda e: e.pop("owner_override"), no_decision),
+            ("other decision", lambda e: e["owner_override"].update(decision="0ff03c1d6648"), no_decision),
+            ("seat absent", lambda e: e["owner_override"]["seats"].pop("codex"), no_decision),
+            ("seats not a dict", lambda e: e["owner_override"].update(seats=["codex"]), no_decision),
+            ("attempt digest", lambda e: e["owner_override"]["seats"]["codex"].update(attempt_sha256="0" * 64), mismatch),
+            ("report digest", lambda e: e["owner_override"]["seats"]["codex"].update(report_sha256="0" * 64), mismatch),
+        ):
+            with self.subTest(label):
+                self._override()
+                edit(self.expected)
+                result = self.verdict()
+                self.assertEqual(result["verdict"], "INCOMPLETE")
+                self.assertIn(want, result["reasons"])
+
+    def test_owner_override_refuses_without_a_prior_refusal(self):
+        not_prior = "seat codex codex_substitute is invalid: prior report is not an earlier gate on this PR"
+        for label, edit in (
+            ("other pr", lambda n, p: p.update(pr_number=8)),
+            ("other repository", lambda n, p: p.update(repository="owner/other")),
+            ("same run", lambda n, p: p.update(run_id="run-1")),
+            ("seat digest", lambda n, p: p["seats"][n].update(sha256="0" * 64)),
+            ("seat runtime", lambda n, p: p["seats"][n].update(runtime="claude")),
+        ):
+            with self.subTest(label):
+                self._override(prior_edit=edit)
+                result = self.verdict()
+                self.assertEqual(result["verdict"], "INCOMPLETE")
+                self.assertIn(not_prior, result["reasons"])
+        self._override()
+        quota = self._write("codex.refused-attempt.json", json.dumps(QUOTA_ATTEMPT))
+        prior = {"run_id": "run-0", "repository": "owner/repo", "pr_number": 7,
+                 "seats": {"codex": {"runtime": "codex", "sha256": quota["sha256"]}}}
+        prior_ref = self._write("codex.refused-report.json", json.dumps(prior))
+        self.expected["owner_override"]["seats"]["codex"] = {
+            "attempt_sha256": quota["sha256"], "report_sha256": prior_ref["sha256"]}
+        self.report["seats"]["codex"]["codex_substitute"].update(attempt=quota, prior_report=prior_ref)
+        result = self.verdict()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn(
+            "seat codex codex_substitute is invalid: attempt is not a codex content-filter refusal",
+            result["reasons"],
+        )
+
+    def test_owner_override_audit_comment_names_the_decision(self):
+        self._override()
+        (self.root / "report.json").write_text(json.dumps(self.report), encoding="utf-8")
+        body = gate.audit_comment(self.report, self.expected, self.root / "report.json")
+        lines = body.splitlines()
+        for name in ("codex", "breaker"):
+            line = (f"- Substitute: {name} seat ran on claude by owner decision "
+                    f"{OVERRIDE_DECISION} after a codex content-filter refusal")
+            self.assertIn(line, lines)
+        self.assertLess(
+            next(i for i, x in enumerate(lines) if x.startswith("- Tier:")),
+            next(i for i, x in enumerate(lines) if x.startswith("- Substitute:")),
+        )
+        self.assertLess(
+            next(i for i, x in enumerate(lines) if x.startswith("- Substitute:")),
+            next(i for i, x in enumerate(lines) if x.startswith("- CI:")),
+        )
+        self.assertNotIn("refused-attempt", body)
+
+    def test_owner_override_leaves_existing_reasons_unchanged(self):
+        self._override()
+        self.report["seats"]["codex"]["codex_substitute"]["reason"] = "quota"
+        result = self.verdict()
+        self.assertIn(
+            "seat codex codex_substitute is invalid: record keys must be reason and attempt",
+            result["reasons"],
+        )
+        quota = self._write("codex.refused-attempt.json", json.dumps(FILTER_ATTEMPT))
+        self.report["seats"]["codex"]["codex_substitute"] = {"reason": "quota", "attempt": quota}
+        result = self.verdict()
+        self.assertIn(
+            "seat codex codex_substitute is invalid: attempt produced a review result",
+            result["reasons"],
+        )
+        self.assertFalse(gate.content_filter_refusal({**FILTER_ATTEMPT, "runtime": "claude"}))
+        self.assertTrue(gate.content_filter_refusal({**FILTER_ATTEMPT, "status": "unparseable"}))
 
     def test_light_codex_substitute_after_quota_failure_approves(self):
         self._light("diff --git a/README.md b/README.md\n+x\n", runtimes=("claude", "claude"))
