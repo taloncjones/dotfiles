@@ -11,7 +11,12 @@ if test ! "$(which brew)"; then
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"
 
   # Add Homebrew to PATH for this session
-  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+  # The installer uses /home/linuxbrew/.linuxbrew, or $HOME/.linuxbrew without sudo
+  BREW_HOME=/home/linuxbrew/.linuxbrew
+  if [ ! -x "$BREW_HOME/bin/brew" ] && [ -x "$HOME/.linuxbrew/bin/brew" ]; then
+    BREW_HOME="$HOME/.linuxbrew"
+  fi
+  eval "$("$BREW_HOME"/bin/brew shellenv)"
 fi
 
 # Update Homebrew recipes
