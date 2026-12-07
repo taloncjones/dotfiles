@@ -3,13 +3,19 @@ set -e
 
 PASS=0
 FAIL=0
+SKIP=0
 
 assert() {
     label="$1"
     shift
-    if "$@" >/dev/null 2>&1; then
+    rc=0
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then
         printf 'PASS  %s\n' "$label"
         PASS=$((PASS + 1))
+    elif [ "$rc" = 77 ]; then
+        printf 'SKIP  %s\n' "$label"
+        SKIP=$((SKIP + 1))
     else
         printf 'FAIL  %s\n' "$label" >&2
         FAIL=$((FAIL + 1))
@@ -168,6 +174,9 @@ assert "zsh.sh on macOS x86_64 keeps /usr/local zsh" zsh_case_macos_x86
 assert "zsh.sh skips chsh when SHELL already matches" zsh_case_skip_chsh
 assert "zsh.sh skips the /etc/shells append when the entry exists" zsh_case_skip_append
 
+# TEST_FORCE_SYSTEM_BREW=1 simulates a host with the system linuxbrew, to exercise the skip path.
+system_brew() { [ -n "$TEST_FORCE_SYSTEM_BREW" ] || [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; }
+
 # Linux brew prefix detection in linux.sh and zsh/.zprofile. Stub brew prints its own path on
 # shellenv so the case can see which prefix was used. PATH is pinned to the stub dir.
 brew_stub() {
@@ -197,7 +206,7 @@ profile_case_prefix() {
 }
 profile_case_home_fallback() {
     run_profile || return 1
-    [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ] || { rm -rf "$pt"; return 0; }
+    ! system_brew || { rm -rf "$pt"; return 77; }
     brew_stub "$pt/home/.linuxbrew"
     profile_source
     r=0
@@ -207,7 +216,7 @@ profile_case_home_fallback() {
 }
 profile_case_default() {
     run_profile || return 1
-    [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ] || { rm -rf "$pt"; return 0; }
+    ! system_brew || { rm -rf "$pt"; return 77; }
     profile_source
     r=0
     grep -q '/home/linuxbrew/.linuxbrew/bin/brew' "$pt/out" || r=1
@@ -217,7 +226,7 @@ profile_case_default() {
 # linux.sh: stub curl emits an installer that creates $HOME/.linuxbrew; brew is absent from PATH until then.
 linux_case_home_install() {
     lt=$(mktemp -d) || return 1
-    [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ] || { rm -rf "$lt"; return 0; }
+    ! system_brew || { rm -rf "$lt"; return 77; }
     mkdir -p "$lt/bin" "$lt/home"
     printf '%s\n' '#!/bin/sh' 'echo "mkdir -p \$HOME/.linuxbrew/bin; cp $LT_BREW \$HOME/.linuxbrew/bin/brew"' >"$lt/bin/curl"
     printf '%s\n' '#!/bin/sh' 'echo "$0" >>"$SEEN_LOG"' >"$lt/brew-src"
@@ -319,5 +328,5 @@ assert "defaults.sh rerun is idempotent" defaults_case_rerun
 assert "defaults.sh converges from a partial key state" defaults_case_partial
 assert "defaults.sh aborts when Set and Add both fail" defaults_case_failure_aborts
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [ "$FAIL" = 0 ]
