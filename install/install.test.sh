@@ -247,9 +247,9 @@ linux_case_no_brew() {
     printf '%s\n' '#!/bin/sh' 'echo true' >"$lt/bin/curl"
     chmod +x "$lt/bin/curl"
     r=0
-    rc=0
-    HOME="$lt/home" DOTFILEDIR="$PWD" PATH="$lt/bin:/usr/bin:/bin" /bin/bash install/linux/linux.sh >"$lt/out" 2>&1 || rc=$?
-    [ "$rc" = 1 ] || r=1
+    lrc=0
+    HOME="$lt/home" DOTFILEDIR="$PWD" PATH="$lt/bin:/usr/bin:/bin" /bin/bash install/linux/linux.sh >"$lt/out" 2>&1 || lrc=$?
+    [ "$lrc" = 1 ] || r=1
     grep -q '/home/linuxbrew/.linuxbrew/bin/brew' "$lt/out" || r=1
     grep -q "$lt/home/.linuxbrew/bin/brew" "$lt/out" || r=1
     rm -rf "$lt"
