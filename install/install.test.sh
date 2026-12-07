@@ -240,10 +240,27 @@ linux_case_home_install() {
     return "$r"
 }
 
+# linux.sh: installer leaves no brew anywhere; must exit 1 naming both paths before any eval.
+linux_case_no_brew() {
+    lt=$(mktemp -d) || return 1
+    mkdir -p "$lt/bin" "$lt/home"
+    printf '%s\n' '#!/bin/sh' 'echo true' >"$lt/bin/curl"
+    chmod +x "$lt/bin/curl"
+    r=0
+    rc=0
+    HOME="$lt/home" DOTFILEDIR="$PWD" PATH="$lt/bin:/usr/bin:/bin" /bin/bash install/linux/linux.sh >"$lt/out" 2>&1 || rc=$?
+    [ "$rc" = 1 ] || r=1
+    grep -q '/home/linuxbrew/.linuxbrew/bin/brew' "$lt/out" || r=1
+    grep -q "$lt/home/.linuxbrew/bin/brew" "$lt/out" || r=1
+    rm -rf "$lt"
+    return "$r"
+}
+
 assert ".zprofile on Linux uses the brew --prefix path" profile_case_prefix
 assert ".zprofile on Linux falls back to the HOME linuxbrew" profile_case_home_fallback
 assert ".zprofile on Linux defaults to the system linuxbrew path" profile_case_default
 assert "linux.sh uses the HOME linuxbrew when the installer put it there" linux_case_home_install
+assert "linux.sh exits 1 naming both prefixes when no brew is installed" linux_case_no_brew
 
 # defaults.sh: stubbed PlistBuddy; PATH is the stub dir alone so a missed stub cannot touch the machine.
 run_defaults() {
