@@ -6846,6 +6846,12 @@ def relay_digest(slug, scope, text) -> str:
     return relay_full_digest(slug, scope, text)[:8]
 
 
+def relay_record_full(slug, rec) -> str:
+    """Full digest of a stored relay, rebuilt from its scope and text."""
+    scope = f"ask:{rec['ask']}" if rec.get("ask") else f"task:{rec['task']}" if rec.get("task") else "repo"
+    return relay_full_digest(slug, scope, rec["text"])
+
+
 def read_relays(rd):
     """-> (valid relay records oldest first, readable). A link, a non-regular
     file or a read error is unreadable; a bad line is skipped."""
@@ -6889,6 +6895,7 @@ def relay_lines(rd):
     """Check-in lines for pending relays, then one for an unreadable file."""
     pending, readable = pending_relays(rd)
     lines = [f"relay {r['id']} scope={_fleet_clean(relay_scope(r))} text={_fleet_clean(r['text'][:200])}"
+             + (" [cut at 200 characters; take-relay prints the full text]" if len(r["text"]) > 200 else "")
              for r in pending]
     if not readable:
         lines.append(f"unreadable-record {RELAYS_FILE}")
@@ -6913,6 +6920,7 @@ def _take_relay(ns) -> int:
             rec["ask"] = relay["ask"]
         append_decision(rd, rec)
     print(f"decision: {did}")
+    print(f"text: {relay['text']}")
     return 0
 
 
@@ -6943,7 +6951,8 @@ def _ceo_relay(ns, root) -> int:
     if not readable:
         print(f"relay: {slug} unreadable-relays")
         return 1
-    same = [r for r in relays if r.get("draft") == digest]
+    full = relay_full_digest(slug, scope, text)
+    same = [r for r in relays if r.get("draft") == digest and relay_record_full(slug, r) == full]
     own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
     if same:
         first = same[0]
@@ -6969,7 +6978,6 @@ def _ceo_relay(ns, root) -> int:
         return 1
     gate = ppg.gate_dir()
     shown = f"Relay to director:{slug} ({scope}): {text}"
-    full = relay_full_digest(slug, scope, text)
     import ceo_guard
     if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
         ppg.register_draft(gate, sid, digest, [full], shown, time.time())

@@ -555,6 +555,40 @@ assert ok.returncode == 0, (ok.stdout, ok.stderr)
 assert a in open(os.path.join(rd, "relays.jsonl")).read()
 PYEOF
 
+check "C12 two relays whose labels collide but whose texts differ both land" env CORE="$CORE" TMP="$TMP" $PY - <<'PYEOF'
+import json, os, subprocess, sys, tempfile
+sys.path.insert(0, "claude/hooks")
+import herdr_orch_core as c
+core = os.environ["CORE"]; tmp = os.environ["TMP"]
+seen = {}
+i = 0
+while True:
+    d = c.relay_digest("abc", "repo", f"hold merges until Monday ref {i}")
+    if d in seen:
+        a, b = f"hold merges until Monday ref {seen[d]}", f"hold merges until Monday ref {i}"
+        break
+    seen[d] = i
+    i += 1
+home = tempfile.mkdtemp(dir=tmp)
+rd = os.path.join(home, ".claude", "herdr-orch", "abc")
+os.makedirs(os.path.join(rd, "tasks")); open(os.path.join(rd, "owner.json"), "w").write("{}")
+gate = os.path.join(home, "gate"); os.makedirs(gate)
+env = dict(os.environ, HOME=home, CLAUDE_CONFIG_DIR=os.path.join(home, ".claude"), HERDR_COORDINATION_ROOT=os.path.join(home, "coord"),
+           DOTFILES_POST_GATE_DIR=gate, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID="")
+def relay(text):
+    return subprocess.run(["python3", core, "ceo-relay", "--repo-slug", "abc"], input=text + "\n", capture_output=True, text=True, env=env)
+for text in (a, b):
+    shown = f"Relay to director:abc (repo): {text}"
+    rec = {"v": 3, "created": 0, "argv": [c.relay_full_digest("abc", "repo", text)], "text": shown, "cwd": ""}
+    open(os.path.join(gate, f"s1.draft-{d}.approved"), "w").write(json.dumps(rec))
+    p = relay(text)
+    assert p.returncode == 0 and "already-" not in p.stdout, (text, p.stdout, p.stderr)
+    for f in os.listdir(gate):
+        if f.endswith(".spent"): os.remove(os.path.join(gate, f))
+texts = [json.loads(l)["text"] for l in open(os.path.join(rd, "relays.jsonl"))]
+assert texts == [a, b], texts
+PYEOF
+
 approve_relay "$CR/gate" abc repo "after crash"
 cenv $PY - "after crash" <<'PYEOF' >/dev/null 2>&1
 import sys; sys.path.insert(0, "claude/hooks")
@@ -674,6 +708,17 @@ import sys
 exec(open(sys.argv[1]).read())
 p = run("take-relay", "--repo-slug", slug, "--session", "S", "--fence", "999", "--id", "r2r2r2r2r2r2", ok=False)
 assert p.returncode == 1 and "owner: stale-fence" in p.stdout and decisions() == [], (p.stdout, p.stderr)
+PYEOF
+check "D10 a 280-character relay reaches the director whole: take-relay prints the tail, check-in marks the cut" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+long = "x" * 270 + "TAILEND!!"
+with open(os.path.join(rd, "relays.jsonl"), "a") as fh:
+    fh.write(json.dumps({"v": 1, "event": "relay", "id": "r3r3r3r3r3r3", "task": None, "ask": None, "text": long, "draft": "d3"}) + "\n")
+line = next(l for l in nxt() if l.startswith("relay r3r3r3r3r3r3"))
+assert long in line or "take-relay" in line, line
+out = run("take-relay", *F, "--id", "r3r3r3r3r3r3").stdout
+assert long in out, out
 PYEOF
 check "D9 a symlinked relays.jsonl is reported unreadable" $PY - "$DFIX" <<'PYEOF'
 import sys

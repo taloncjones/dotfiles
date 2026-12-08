@@ -60,7 +60,7 @@ repository path, a runtime or an account.
   direction. Exit 0 written, already pending or already taken; 1 refused;
   3 not approved. It computes `relay_digest` (first 8 hex of SHA-256 over
   slug, scope and text; scope is `task:<id>`, `ask:<id>` or `repo`), returns
-  the original relay when one with that digest exists, requires `--ask` to
+  the original relay when one with the same full SHA-256 exists (the 8-hex label alone never dedupes), requires `--ask` to
   name a live ask, and spends the owner-approved draft for the session. With
   no approved draft it registers a pending draft, prints the approval
   instructions and exits 3, writing nothing. With one it appends a record to
@@ -75,12 +75,12 @@ repository path, a runtime or an account.
    the question body; option `Post <what> (draft <hash>)`; option `Skip (skip
    draft <hash>)`) after a first `ceo-relay` call registered the draft.
 2. After the owner approves, the CEO repeats the identical `ceo-relay` call.
-3. The director's next check-in lists `relay <id> scope=... text=...`. A relay
+3. The director's next check-in lists `relay <id> scope=... text=...`; text past 200 characters is cut and marked, and `take-relay` prints the full text. A relay
    is pending until a `decisions.jsonl` record carries `relay: <id>`.
 4. The director runs `take-relay --repo-slug <slug> --session <id> --fence <n>
    --id <relay-id>` (fenced, like `answer-ask`). It appends one owner
    decision with `via: ceo` and `relay: <id>` (plus `ask: <id>` when the
-   relay's ask is still live, which closes it) and prints `decision: <id>`.
+   relay's ask is still live, which closes it) and prints `decision: <id>` then `text: <full relay text>`; act on that text.
    A second take prints `relay: <id> already taken`; an unknown id exits 2; a
    stale fence prints `owner: stale-fence` and writes nothing.
 
