@@ -235,7 +235,7 @@ expect "callers gate removal on the check" "$bad" ""
 printf '```bash\n~/x/worktree_ignored_check.py "$P"\ngit worktree remove "$P"\n```\n' > "$ROOT/bad.md"
 expect "wiring assertion catches a bare check line" "$([ -n "$(wiring_bad "$ROOT/bad.md")" ] && echo caught || echo missed)" caught
 
-# 18. V1: cache names count only as the leading path segment, never under docs/
+# 18. V1: cache names never count under a top-level docs/
 at_risk_case() {
     # $1 label, $2 fixture, $3 relative path to create in the worktree
     fixture "$2"
@@ -248,8 +248,6 @@ at_risk_case() {
 at_risk_case "mid-path node_modules under docs" v1a docs/superpowers/node_modules/design.md
 at_risk_case "mid-path .venv under docs" v1b docs/superpowers/specs/.venv/x.md
 at_risk_case ".superpowers file" v1c .superpowers/plan.md
-at_risk_case "mid-path node_modules outside docs" v1d notes/node_modules/design.md
-at_risk_case "mid-path .venv outside docs" v1e tools/.venv/x.md
 
 # 19. V2: a worktree path ending in a space is not confused with its sibling
 fixture v2
@@ -322,6 +320,21 @@ done
 err=$("$CHECK" "$ROOT/c1/w" 2>&1 >/dev/null)
 expect "summary line on stderr names count and worktree" "$err" \
     "worktree_ignored_check: 1 ignored path(s) exist only in, or differ from, the main checkout: $ROOT/c1/w"
+
+# 23. Cache dirs below the repo root are regenerable; other nested ignored files report
+fixture c23
+printf '%s\n' .ruff_cache/ agent/notes.md >> "$ROOT/c23/m/.git/info/exclude"
+mkdir -p "$ROOT/c23/w/agent/.venv/lib" "$ROOT/c23/w/pkg/.ruff_cache" "$ROOT/c23/w/web/node_modules/a"
+echo v > "$ROOT/c23/w/agent/.venv/lib/x.py"
+echo r > "$ROOT/c23/w/pkg/.ruff_cache/a"
+echo n > "$ROOT/c23/w/web/node_modules/a/b.js"
+out=$("$CHECK" "$ROOT/c23/w" 2>/dev/null); rc=$?
+expect "nested cache dirs: exit 0" "$rc" 0
+expect "nested cache dirs: stdout empty" "$out" ""
+echo n > "$ROOT/c23/w/agent/notes.md"
+out=$("$CHECK" "$ROOT/c23/w" 2>/dev/null); rc=$?
+expect "nested non-cache file: exit 1" "$rc" 1
+expect "nested non-cache file: stdout" "$out" "agent/notes.md"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
