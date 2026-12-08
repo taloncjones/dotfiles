@@ -746,6 +746,22 @@ def agent_name(prefix: str, task_id: str, existing=()) -> str:
     return name
 
 
+LAUNCH_ID_RE = re.compile(r"(?P<agent>.+)-[0-9a-f]{12}\Z")
+
+
+def launch_brief_agent(launch_id):
+    """The brief agent a launch id was minted from (herdr_dispatch.launch), or None."""
+    m = LAUNCH_ID_RE.match(launch_id) if isinstance(launch_id, str) else None
+    if m and AGENT_NAME_RE.match(m.group("agent")):
+        return m.group("agent")
+    return None
+
+
+def brief_path(rd, task_id, agent):
+    """tasks/<task_id>.<agent>.brief.md under the repo state dir."""
+    return Path(rd) / "tasks" / f"{task_id}.{agent}.brief.md"
+
+
 BRIEF_TEMPLATE_PATH = (Path(__file__).resolve().parents[1] / "skills" / "herdr-orchestration"
                        / "references" / "brief-template.md")
 BRIEF_BLOCK_RE = re.compile(r"^```brief:([a-z0-9-]+)\n(.*?)\n```$", re.M | re.S)
@@ -820,7 +836,8 @@ def _record_agent_names(task, where):
     agents = [w.get("agent") for w in workers or [] if isinstance(w, dict)]
     _require(all(a is None or isinstance(a, str) for a in agents),
              f"{where} is malformed: a worker agent is not a string{hint}")
-    return set(agents)
+    briefs = [launch_brief_agent(w.get("launch_id")) for w in workers or [] if isinstance(w, dict)]
+    return set(agents) | {b for b in briefs if b}
 
 
 def _bound_worker_agents(rd, task_id):
@@ -6558,14 +6575,15 @@ def _override_brief_mismatch(rd, task, task_id, launch, expected):
     claimed = expected.get("owner_override")
     claimed = claimed.get("decision") if isinstance(claimed, dict) else None
     rows = task.get("workers") if isinstance(task.get("workers"), list) else []
-    agents = [r.get("agent") for r in rows if isinstance(r, dict)
-              and r.get("phase") == "ship" and r.get("launch_id") == launch]
+    ran = any(isinstance(r, dict) and r.get("phase") == "ship" and r.get("launch_id") == launch
+              for r in rows)
+    agent = launch_brief_agent(launch)
     briefed = set()
-    for agent in agents:
+    if ran and agent:
         try:
-            text = read_payload_text(Path(rd) / "tasks" / f"{task_id}.{agent}.brief.md")
+            text = read_payload_text(brief_path(rd, task_id, agent))
         except (OSError, ValueError, TypeError):
-            continue
+            text = ""
         briefed.update(re.findall(r"(?m)^herdr-ship-owner-override: (\S+)[ \t]*$", text))
     if briefed == ({claimed} if claimed else set()):
         return None
@@ -9464,7 +9482,7 @@ def _main(argv=None) -> int:
         repo_root = _PAYLOAD_SELECTION.get()["context"]["root"]
         agent, text = render_brief(rd, record, ns, repo_root)
         data = text.encode("utf-8")
-        path = rd / "tasks" / f"{ns.task_id}.{agent}.brief.md"
+        path = brief_path(rd, ns.task_id, agent)
         parent, name = open_state_parent(coordination.payload_path(str(path)))
         try:
             atomic_bytes_at(parent, name, data)
