@@ -105,7 +105,8 @@ on every `gh`-mentioning Bash call from it, including read-only queries.
 While a task is
 active it refreshes this session's ownership heartbeat itself every
 `BACKSTOP_REFRESH_SECS` (300 s), following the lease this Claude process
-holds across `/clear`, so worker pushes stay deliverable without a wake.
+holds across `/clear`, so the lease stays fresh for takeover and fleet status.
+A worker wake reaches an idle live director regardless of heartbeat age.
 It prints nothing while pushes are delivered. A completion record is a
 task's `.done.json`, `.review.json` or ship report (`.ship.md`). The
 keepalive backstop (armed with `--messaging-socket`) never prints `heartbeat`,

@@ -29,7 +29,8 @@ repository path, a runtime or an account.
   `herdr-wake v=1 repo=<slug> workspace=ceo event=ceo-notice ts=<n> nonce=<hex>`
   through `deliver_wake`, so every `post_wake` socket guard applies. It prints
   `notice: <slug> <reason>` per target and `notices: <sent>/<targets>`.
-  `--all-live` targets repositories whose lease is `live`. The notice is
+  `--all-live` targets repositories whose lease is `live` (an idle director
+  reads `stale`; `--repo-slug` still reaches it). The notice is
   best-effort and carries no text; a rerun repairs a partial fan-out.
 
 ## Guarantees

@@ -1135,7 +1135,7 @@ assert c.backstop_heartbeat_due(600.0, 1199.0, 600, True) is False
 assert c.backstop_heartbeat_due(600.0, 1200.0, 600, True) is True
 PY
 
-check "BACKSTOP_HEARTBEAT_SECS stays under WAKE_HEARTBEAT_STALE_SECS: a director idle for one backstop cycle still refreshes before wake delivery goes stale" <<PY
+check "BACKSTOP_HEARTBEAT_SECS stays under WAKE_HEARTBEAT_STALE_SECS: a director idle for one backstop cycle still refreshes before its lease reads stale" <<PY
 $LOAD
 assert c.BACKSTOP_HEARTBEAT_SECS < c.WAKE_HEARTBEAT_STALE_SECS
 PY
@@ -1401,7 +1401,7 @@ $CLI check-fence --repo-slug "$SLUG" --session S2 --fence "$F2"
 test ! -s "$root/out"
 SH
 
-check "backstop keepalive: a worker push in an idle window is delivered, not stale-heartbeat" <<PY
+check "backstop keepalive: refreshes an idle director's heartbeat" <<PY
 $LOAD
 import socket, threading, random, shutil, subprocess, time
 root=tempfile.mkdtemp();os.environ["CLAUDE_CONFIG_DIR"]=root
@@ -1423,7 +1423,7 @@ try:
     claim_legacy_owner(rd,"S","h",os.getpid(),messaging_socket=path)
     for p in (c.coordination.owner_path(rd), rd/"owner.json"):
         o=json.loads(p.read_text()); o["heartbeat_ts"]=time.time()-1000; p.write_text(json.dumps(o))
-    assert c.post_wake(rd,"w1","stopped")=="stale-heartbeat"
+    assert c.post_wake(rd,"w1","stopped")=="sent"
     w=subprocess.Popen([sys.executable,"claude/hooks/herdr_legacy_fixture.py","watch","--repo-slug",slug,
                         "--undelivered-only","--exit-on-signal","--interval","1","--heartbeat-secs","2",
                         "--messaging-socket",path],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
@@ -2063,7 +2063,7 @@ finally:
 sys.exit(0)
 PY
 
-check "heartbeat_reason: the wake guard's freshness table" <<PY
+check "heartbeat_reason: the owner heartbeat freshness table" <<PY
 $LOAD
 now = 1_000_000.0
 assert c.heartbeat_reason(now, now) == "ok"
@@ -2096,7 +2096,6 @@ try:
     owner(messaging_socket=7); assert c.post_wake(rd,"w1","stopped")=="no-socket"
     for hb in (None,"x",float("nan"),float("inf")):
         owner(heartbeat_ts=hb); assert c.post_wake(rd,"w1","stopped")=="bad-heartbeat",hb
-    owner(heartbeat_ts=time.time()-901); assert c.post_wake(rd,"w1","stopped")=="stale-heartbeat"
     owner(heartbeat_ts=time.time()+301); assert c.post_wake(rd,"w1","stopped")=="future-heartbeat"
     owner(heartbeat_ts=time.time()+200); assert c.post_wake(rd,"w1","stopped")=="sent"   # skew allowance
     srv.accept()[0].close()
@@ -2135,6 +2134,145 @@ try:
     srv.close()
     owner(); assert c.post_wake(rd,"w1","stopped")=="connect-failed"
 finally:
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: a stale heartbeat with a live matching holder sends" <<PY
+$LOAD
+import socket,random,shutil,time
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+try:
+    me=os.getpid(); path=f"{sockdir}/{me}.sock"
+    srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(1)
+    rd=os.path.join(tempfile.mkdtemp(),"github-com-org-repo-deadbeef"); os.mkdir(rd)
+    start=c.coordination.process_start_id(me); assert isinstance(start,str),start
+    def owner(**kw):
+        o={"session_id":"S","host":"h","pid":me,"heartbeat_ts":time.time()-100000,"fence":1,"messaging_socket":path}; o.update(kw)
+        open(os.path.join(rd,"owner.json"),"w").write(json.dumps(o))
+    def got_line():
+        conn=srv.accept()[0]; data=conn.recv(4096); conn.close(); return data
+    owner(pid_start=start); assert c.post_wake(rd,"w1","stopped")=="sent"
+    assert b"event=stopped" in got_line()
+    owner(); assert c.post_wake(rd,"w1","blocked")=="sent"           # legacy record, no pid_start
+    assert b"event=blocked" in got_line()
+    owner(pid_start="other-scheme:x"); assert c.post_wake(rd,"w1","stopped")=="sent"   # scheme change is unconfirmed
+    got_line()
+finally:
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: a stale heartbeat with a dead holder pid sends nothing" <<PY
+$LOAD
+import socket,random,shutil,time,subprocess
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+try:
+    p=subprocess.Popen(["true"]); p.wait(); dead=p.pid
+    path=f"{sockdir}/{dead}.sock"
+    srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(0.3)
+    rd=os.path.join(tempfile.mkdtemp(),"github-com-org-repo-deadbeef"); os.mkdir(rd)
+    json.dump({"session_id":"S","host":"h","pid":dead,"heartbeat_ts":time.time()-100000,"fence":1,
+               "messaging_socket":path,"pid_start":c.coordination.process_start_id(os.getpid())},open(os.path.join(rd,"owner.json"),"w"))
+    assert c.post_wake(rd,"w1","stopped")=="pid-dead"
+    try: srv.accept(); raise AssertionError("a wake reached the dead holder socket")
+    except socket.timeout: pass
+finally:
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: a stale heartbeat with a recycled holder pid sends nothing" <<PY
+$LOAD
+import socket,random,shutil,time
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+try:
+    me=os.getpid(); path=f"{sockdir}/{me}.sock"
+    srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(0.3)
+    rd=os.path.join(tempfile.mkdtemp(),"github-com-org-repo-deadbeef"); os.mkdir(rd)
+    start=c.coordination.process_start_id(me)
+    json.dump({"session_id":"S","host":"h","pid":me,"heartbeat_ts":time.time()-100000,"fence":1,
+               "messaging_socket":path,"pid_start":start.split(":",1)[0]+":not-this-process"},open(os.path.join(rd,"owner.json"),"w"))
+    assert c.post_wake(rd,"w1","stopped")=="pid-recycled"
+    try: srv.accept(); raise AssertionError("a wake reached the recycled holder socket")
+    except socket.timeout: pass
+finally:
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: a stale heartbeat with a mismatched socket sends nothing" <<PY
+$LOAD
+import socket,random,shutil,time
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+try:
+    me=os.getpid(); path=f"{sockdir}/1.sock"
+    srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(0.3)
+    rd=os.path.join(tempfile.mkdtemp(),"github-com-org-repo-deadbeef"); os.mkdir(rd)
+    json.dump({"session_id":"S","host":"h","pid":me,"heartbeat_ts":time.time()-100000,"fence":1,
+               "messaging_socket":path,"pid_start":c.coordination.process_start_id(me)},open(os.path.join(rd,"owner.json"),"w"))
+    assert c.post_wake(rd,"w1","stopped")=="bad-path"
+    try: srv.accept(); raise AssertionError("a wake reached the mismatched socket")
+    except socket.timeout: pass
+finally:
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: after a takeover the wake reaches only the new owner, even idle" <<PY
+$LOAD
+import socket,random,shutil,time,subprocess
+root=tempfile.mkdtemp(); os.environ["CLAUDE_CONFIG_DIR"]=root
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+a=subprocess.Popen(["sleep","60"])
+try:
+    rd=c.repo_dir("github-com-org-repo-deadbeef"); rd.mkdir(parents=True)
+    def listen(pid):
+        path=f"{sockdir}/{pid}.sock"
+        srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(0.3)
+        return path,srv
+    pa,sa=listen(a.pid); pb,sb=listen(os.getpid())
+    assert claim_legacy_owner(rd,"A","h",a.pid,messaging_socket=pa)==1
+    def age(secs):
+        for p in (c.coordination.owner_path(rd), rd/"owner.json"):
+            o=json.loads(p.read_text()); o["heartbeat_ts"]=time.time()-secs; p.write_text(json.dumps(o))
+    age(1000)
+    assert claim_legacy_owner(rd,"B","h",os.getpid(),messaging_socket=pb)==2   # stale takeover
+    age(1000)
+    assert c.post_wake(rd,"w1","stopped")=="sent"
+    assert b"event=stopped" in sb.accept()[0].recv(4096)
+    try: sa.accept(); raise AssertionError("the superseded holder got the wake")
+    except socket.timeout: pass
+finally:
+    a.kill(); a.wait()
+    shutil.rmtree(sockdir,ignore_errors=True)
+sys.exit(0)
+PY
+
+check "post_wake: the stale-path identity probe never extends the wake budget" <<PY
+$LOAD
+import socket,random,shutil,time
+sockdir="/tmp/cc-socks-9%09d"%random.randrange(10**9); os.mkdir(sockdir,0o700)
+real_probe=c.coordination.process_start_id; real_budget=c.WAKE_BUDGET_SECS
+try:
+    me=os.getpid(); path=f"{sockdir}/{me}.sock"
+    srv=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); srv.bind(path); srv.listen(4); srv.settimeout(1)
+    rd=os.path.join(tempfile.mkdtemp(),"github-com-org-repo-deadbeef"); os.mkdir(rd)
+    json.dump({"session_id":"S","host":"h","pid":me,"heartbeat_ts":time.time()-100000,"fence":1,
+               "messaging_socket":path,"pid_start":real_probe(me)},open(os.path.join(rd,"owner.json"),"w"))
+    seen=[]
+    def spy(pid,timeout=5):
+        seen.append(timeout); time.sleep(max(0.0,timeout)); return None
+    c.coordination.process_start_id=spy
+    t0=time.monotonic(); r=c.post_wake(rd,"w1","stopped"); dt=time.monotonic()-t0
+    assert r=="sent",r
+    assert len(seen)==1 and 0<seen[0]<=c.WAKE_BUDGET_SECS,seen
+    assert dt<2.5,dt
+    seen.clear(); c.WAKE_BUDGET_SECS=0
+    assert c.post_wake(rd,"w1","stopped")=="sent"
+    assert seen==[],seen
+finally:
+    c.coordination.process_start_id=real_probe; c.WAKE_BUDGET_SECS=real_budget
     shutil.rmtree(sockdir,ignore_errors=True)
 sys.exit(0)
 PY

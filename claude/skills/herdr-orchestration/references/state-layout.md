@@ -208,7 +208,8 @@ STATE_ROOT/
   `claim-owner`/`refresh-owner --messaging-socket`; `pid` is taken from the
   socket basename when one is stored (the Claude process). Read by the
   worker hook (`post_wake`) to push a wake line; absent in older records
-  and treated as `null`.
+  and treated as `null`. Past the heartbeat window, `post_wake` still
+  delivers when the `pid` is alive and its `pid_start` matches or is absent.
 - **Process start identity:** `pid_start` (from `process_start_id`:
   `linux:<boot_id>:<starttime>` or `ps:<lstart>`) is written at claim.
   Same-process adoption requires it to match; a record without it (written
