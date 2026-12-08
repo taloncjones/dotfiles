@@ -290,7 +290,7 @@ for tool in Glob Grep; do
     if [ "$rc" = 0 ]; then pass "R15 guard admits a $tool call"; else fail "R15 guard admits a $tool call" "rc=$rc"; fi
 done
 for tool in Agent Task Monitor Workflow RemoteTrigger CronCreate Artifact WebFetch WebSearch EnterWorktree \
-    Edit Write NotebookEdit SendMessage Skill FutureTool123; do
+    Edit Write NotebookEdit SendMessage ListAgents FutureTool123; do
     rc=$(guard_rc "{\"tool_name\":\"$tool\",\"tool_input\":{}}")
     if [ "$rc" = 2 ]; then pass "R15 guard refuses the $tool tool"; else fail "R15 guard refuses the $tool tool" "rc=$rc"; fi
 done
@@ -314,8 +314,8 @@ val = re.search(r"^disallowedTools:(.*)$", fm, re.M).group(1)
 want = {"Edit", "Write", "NotebookEdit", "SendMessage", "Agent", "Monitor", "Workflow", "RemoteTrigger", "WebFetch"}
 assert want <= set(re.findall(r"[A-Za-z]+", val)), val
 PYEOF
-if grep -qx 'The CEO never records an owner decision and never relays one to a director.' "$AGENT" \
-    && grep -qx 'The CEO posts nothing in this release; it prints drafts for the owner.' "$AGENT"; then
+if grep -qx 'The CEO relays owner direction to a director only through ceo-relay with an owner-approved line.' "$AGENT" \
+    && grep -qx 'The CEO posts to Jira, Confluence or Slack only through an owner-approved draft.' "$AGENT"; then
     pass "R11 agent body holds the relay and posting lines"
 else fail "R11 agent body holds the relay and posting lines" "lines missing in $AGENT"; fi
 
@@ -346,6 +346,296 @@ assert st["t-ok"] == "in-progress", st
 assert st["t-forge"].startswith("unknown(") and "\n" not in st["t-forge"], st
 assert all(a["id"].isprintable() and a["task"].isprintable() for a in d["repos"][0]["asks"]), d
 PYEOF
+
+# --- R1-R3 widened guard (G) ---
+GATE="$TMP/gate"; mkdir -p "$GATE"
+FOLDER=/x/Git/work
+unlink_all() { $PY -c 'import glob, os, sys
+for pat in sys.argv[1:]:
+    for f in glob.glob(pat):
+        os.unlink(f)' "$@"; }
+cleargate() { unlink_all "$GATE/*"; }
+gcall() {   # gcall <json payload>: run the guard with the gate dir, print rc
+    printf '%s' "$1" | DOTFILES_POST_GATE_DIR="$GATE" $PY "$GUARD" --core /x/hooks/herdr_orch_core.py --folder $FOLDER 2>"$TMP/gerr" >"$TMP/gout"; echo $?
+}
+pl() {   # pl <event> <sid> <tool> <input json> [response json]
+    $PY -c 'import json,sys
+d={"hook_event_name":sys.argv[1],"session_id":sys.argv[2],"tool_name":sys.argv[3],"tool_input":json.loads(sys.argv[4])}
+if len(sys.argv)>5: d["tool_response"]=json.loads(sys.argv[5])
+print(json.dumps(d))' "$@"
+}
+expect() { # expect <label> <want rc> <got rc>
+    if [ "$3" = "$2" ]; then pass "$1"; else fail "$1" "rc=$3 want $2: $(cat "$TMP/gerr" 2>/dev/null)"; fi
+}
+expect "G1 admits ToolSearch" 0 "$(gcall "$(pl PreToolUse s1 ToolSearch '{"query":"x"}')")"
+expect "G2 admits AskUserQuestion with no draft option" 0 "$(gcall "$(pl PreToolUse s1 AskUserQuestion '{"questions":[{"question":"q?","options":[{"label":"Yes"},{"label":"No"}]}]}')")"
+expect "G3 refuses AskUserQuestion naming an unregistered draft" 2 "$(gcall "$(pl PreToolUse s1 AskUserQuestion '{"questions":[{"question":"q?","options":[{"label":"Post it (draft deadbeef)"},{"label":"Skip (skip draft deadbeef)"}]}]}')")"
+expect "G4 admits Skill reconcile" 0 "$(gcall "$(pl PreToolUse s1 Skill '{"skill":"reconcile"}')")"
+expect "G5 admits Skill weekly" 0 "$(gcall "$(pl PreToolUse s1 Skill '{"skill":"weekly"}')")"
+expect "G6 refuses Skill brief" 2 "$(gcall "$(pl PreToolUse s1 Skill '{"skill":"brief"}')")"
+expect "G7 admits an Atlassian read tool" 0 "$(gcall "$(pl PreToolUse s1 mcp__claude_ai_Atlassian__getJiraIssue '{"issueIdOrKey":"A-1"}')")"
+expect "G8 admits a Slack search tool" 0 "$(gcall "$(pl PreToolUse s1 mcp__plugin_design_slack__slack_search_public '{"query":"x"}')")"
+expect "G9 refuses a Gmail tool" 2 "$(gcall "$(pl PreToolUse s1 mcp__claude_ai_Gmail__send_message '{}')")"
+
+W=mcp__claude_ai_Atlassian__addCommentToJiraIssue
+WIN='{"issueIdOrKey":"A-1","commentBody":"hello"}'
+cleargate
+rc=$(gcall "$(pl PreToolUse s1 $W "$WIN")")
+H=$(sed -n 's/^draft \([0-9a-f]\{8\}\)$/\1/p' "$TMP/gerr" | head -1)
+if [ "$rc" = 2 ] && [ -n "$H" ] && grep -q 'commentBody: hello' "$TMP/gerr" && [ -e "$GATE/s1.draft-$H.pending" ]; then
+    pass "G10 a tracker write with no draft is refused and registers a pending draft"
+else fail "G10 a tracker write with no draft is refused and registers a pending draft" "rc=$rc $(cat "$TMP/gerr")"; fi
+ANS=$($PY -c 'import json,sys; h=sys.argv[1]; q="Post this comment?\n"+json.load(open(sys.argv[2]))["text"]
+print(json.dumps({"questions":[{"question":q,"options":[{"label":"Post comment (draft "+h+")"},{"label":"Skip (skip draft "+h+")"}]}]}))' "$H" "$GATE/s1.draft-$H.pending")
+RESP=$($PY -c 'import json,sys; qs=json.loads(sys.argv[1])["questions"]; q=qs[0]; print(json.dumps({"questions":qs,"answers":{q["question"]:q["options"][0]["label"]}}))' "$ANS")
+gcall "$(pl PostToolUse s1 AskUserQuestion "$ANS" "$RESP")" >/dev/null
+if [ -e "$GATE/s1.draft-$H.approved" ]; then pass "G11 a PostToolUse answer approves the draft"; else fail "G11 a PostToolUse answer approves the draft" "$(ls -a "$GATE") $(cat "$TMP/gout")"; fi
+gcall "$(pl PostToolUse s1 AskUserQuestion "$ANS" "$RESP")" >/dev/null
+if [ "$(ls "$GATE" | grep -c "draft-$H.approved")" = 1 ] && ! ls "$GATE" | grep -q "draft-$H.pending"; then
+    pass "G20 a second approval hook run leaves one approved file and no pending one"
+else fail "G20 a second approval hook run leaves one approved file and no pending one" "$(ls "$GATE")"; fi
+rc=$(gcall "$(pl PreToolUse s1 $W "$WIN")")
+if [ "$rc" = 0 ] && [ -e "$GATE/s1.draft-$H.spent" ]; then pass "G12 the identical retry is admitted and spends the draft"
+else fail "G12 the identical retry is admitted and spends the draft" "rc=$rc"; fi
+rc=$(gcall "$(pl PreToolUse s1 $W "$WIN")")
+if [ "$rc" = 2 ] && grep -q 'already ran once' "$TMP/gerr" && [ -e "$GATE/s1.draft-$H.pending" ]; then
+    pass "G13 a second retry is refused with the already-ran warning and a new pending draft"
+else fail "G13 a second retry is refused with the already-ran warning and a new pending draft" "rc=$rc $(cat "$TMP/gerr")"; fi
+BIG=$($PY -c 'import json; print(json.dumps({"commentBody":"x"*2100}))')
+before=$(ls "$GATE" | wc -l)
+rc=$(gcall "$(pl PreToolUse s1 $W "$BIG")")
+if [ "$rc" = 2 ] && [ "$(ls "$GATE" | wc -l)" = "$before" ]; then pass "G14 a write over 2000 characters is refused and registers nothing"
+else fail "G14 a write over 2000 characters is refused and registers nothing" "rc=$rc"; fi
+expect "G15 refuses ListAgents" 2 "$(gcall "$(pl PreToolUse s1 ListAgents '{}')")"
+rc=$(gcall "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"$W\",\"tool_input\":{\"a\":\"b\"}}")
+expect "G19 a tracker write without session_id is refused" 2 "$rc"
+
+HO=/x/skills/handoff/scripts/handoff.py
+bc() { gcall "$(pl PreToolUse s1 Bash "$($PY -c 'import json,sys; print(json.dumps({"command":sys.argv[1]}))' "$1")")"; }
+expect "G16 handoff list admitted" 0 "$(bc "python3 $HO list --repo $FOLDER --runtime claude")"
+expect "G16 handoff load admitted" 0 "$(bc "python3 $HO load --repo $FOLDER --runtime claude --task ceo-items")"
+expect "G16 handoff heredoc save admitted" 0 "$(bc "$(printf "python3 $HO save --repo $FOLDER --runtime claude --task ceo-items --brief-file - <<'CEO_BRIEF'\nline one\nline two\nCEO_BRIEF")")"
+expect "G16 handoff --personal refused" 2 "$(bc "python3 $HO list --repo $FOLDER --runtime claude --personal")"
+expect "G16 handoff other repo refused" 2 "$(bc "python3 $HO list --repo /x/Git/personal --runtime claude")"
+WSH=/x/skills/lib/work-state.sh
+expect "G17 work-state under the folder admitted" 0 "$(bc "bash $WSH --repo $FOLDER/x")"
+expect "G17 work-state outside the folder refused" 2 "$(bc "bash $WSH --repo /x/Git/personal/r")"
+expect "G17 work-state with .. refused" 2 "$(bc "bash $WSH --repo $FOLDER/../personal/r")"
+expect "G17 work-state --config refused" 2 "$(bc "bash $WSH --repo $FOLDER/r --config /tmp/c")"
+RV="python3 /x/hooks/herdr_orch_core.py ceo-relay --repo-slug abc"
+RELAYCMD="$(printf "$RV <<'CEO_RELAY'\nship it\nCEO_RELAY")"
+expect "G18 relay heredoc admitted" 0 "$(bc "$RELAYCMD")"
+expect "G18 text after the closing delimiter refused" 2 "$(bc "$(printf "$RV <<'CEO_RELAY'\nship it\nCEO_RELAY\ntouch f")")"
+expect "G18 two-line relay body refused" 2 "$(bc "$(printf "$RV <<'CEO_RELAY'\nship it\nnow\nCEO_RELAY")")"
+
+# G21: a relay call binds the pid map to the payload session
+cleargate
+bc "$RELAYCMD" >/dev/null
+if [ "$(ls "$GATE" | grep -c '^pid-[0-9]*\.sid$')" = 1 ] && [ "$(cat "$GATE"/pid-[0-9]*.sid)" = s1 ]; then pass "G21 a relay call binds the pid map to the payload session"
+else fail "G21 a relay call binds the pid map to the payload session" "$(ls "$GATE")"; fi
+cleargate
+GATE_RO="$TMP/gate-ro"; : > "$GATE_RO"
+rc=$(printf '%s' "$(pl PreToolUse s1 Bash "$($PY -c 'import json,sys; print(json.dumps({"command":sys.argv[1]}))' "$RELAYCMD")")" | DOTFILES_POST_GATE_DIR="$GATE_RO/sub" $PY "$GUARD" --core /x/hooks/herdr_orch_core.py --folder $FOLDER >/dev/null 2>&1; echo $?)
+expect "G22 an unwritable gate directory refuses the relay call" 2 "$rc"
+
+# --- C: ceo-relay verb ---
+CR="$TMP/relay"; mkdir -p "$CR/home/.claude/herdr-orch/abc/tasks" "$CR/gate" "$CR/coord"
+printf '{}' > "$CR/home/.claude/herdr-orch/abc/owner.json"
+RD="$CR/home/.claude/herdr-orch/abc"
+cenv() { env HOME="$CR/home" CLAUDE_CONFIG_DIR="$CR/home/.claude" HERDR_COORDINATION_ROOT="$CR/coord" DOTFILES_POST_GATE_DIR="$CR/gate" CLAUDE_CODE_SESSION_ID=s1 CLAUDE_PID= "$@"; }
+relay() {   # relay <text> [args...]: run ceo-relay as session s1
+    t="$1"; shift
+    printf '%s\n' "$t" | cenv $PY "$CORE" ceo-relay --repo-slug abc "$@"
+}
+digest() { env HOME="$CR/home" $PY -c 'import sys; sys.path.insert(0,"claude/hooks"); import herdr_orch_core as c; print(c.relay_digest(*sys.argv[1:4]))' "$@"; }
+out=$(relay "ship it" 2>&1); rc=$?
+HR=$(digest abc repo "ship it")
+if [ "$rc" = 3 ] && [ -e "$CR/gate/s1.draft-$HR.pending" ] && [ ! -e "$RD/relays.jsonl" ] && printf '%s' "$out" | grep -q "not-approved draft=$HR"; then
+    pass "C1 an unapproved relay exits 3, registers a draft and writes nothing"
+else fail "C1 an unapproved relay exits 3, registers a draft and writes nothing" "rc=$rc $out"; fi
+mv "$CR/gate/s1.draft-$HR.pending" "$CR/gate/s1.draft-$HR.approved"
+out=$(relay "ship it" 2>&1); rc=$?
+RID=$(printf '%s\n' "$out" | sed -n 's/^relay: \([0-9a-f]\{12\}\) abc .*/\1/p' | head -1)
+if [ "$rc" = 0 ] && [ -n "$RID" ] && [ -e "$CR/gate/s1.draft-$HR.spent" ] && [ "$(wc -l < "$RD/relays.jsonl" | tr -d " ")" = 1 ] \
+    && grep -q '"source": "owner"' "$RD/relays.jsonl" && grep -q '"via": "ceo"' "$RD/relays.jsonl"; then
+    pass "C2 an approved relay writes one owner record and spends the draft"
+else fail "C2 an approved relay writes one owner record and spends the draft" "rc=$rc $out"; fi
+out=$(relay "ship it" 2>&1); rc=$?
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q "^relay: $RID abc already-pending" && [ "$(wc -l < "$RD/relays.jsonl" | tr -d " ")" = 1 ]; then
+    pass "C3 a rerun reports already-pending and writes no second record"
+else fail "C3 a rerun reports already-pending and writes no second record" "rc=$rc $out"; fi
+printf '{"v":1,"id":"aaaaaaaaaaaa","event":"ask","task":"t-1","question":"q"}\n' > "$RD/asks.jsonl"
+out=$(relay "x" --ask bbbbbbbbbbbb 2>&1); rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q unknown-ask; then pass "C4a --ask unknown exits 1"; else fail "C4a --ask unknown exits 1" "rc=$rc $out"; fi
+HA=$(digest abc ask:aaaaaaaaaaaa "answer yes")
+printf '{}' > "$CR/gate/s1.draft-$HA.approved"
+out=$(relay "answer yes" --ask aaaaaaaaaaaa 2>&1); rc=$?
+if [ "$rc" = 0 ] && grep -q '"task": "t-1"' "$RD/relays.jsonl" && grep -q '"ask": "aaaaaaaaaaaa"' "$RD/relays.jsonl"; then
+    pass "C4b --ask live takes the ask's task"
+else fail "C4b --ask live takes the ask's task" "rc=$rc $out"; fi
+out=$(printf 'x\n' | cenv $PY "$CORE" ceo-relay --repo-slug nosuch 2>&1); rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'not-a-repo'; then pass "C5 a slug with no directory prints not-a-repo"; else fail "C5 a slug with no directory prints not-a-repo" "rc=$rc $out"; fi
+a=$(digest abc repo t); b=$(digest abd repo t); c=$(digest abc task:x t); d=$(digest abc repo u)
+if [ "$a" != "$b" ] && [ "$a" != "$c" ] && [ "$a" != "$d" ]; then pass "C6 slug, scope and text each change the digest"; else fail "C6 slug, scope and text each change the digest" "$a $b $c $d"; fi
+
+HC=$(digest abc repo "after crash"); printf '{}' > "$CR/gate/s1.draft-$HC.approved"
+cenv $PY - "after crash" <<'PYEOF' >/dev/null 2>&1
+import sys; sys.path.insert(0, "claude/hooks")
+import herdr_orch_core as c
+def boom(*a, **k): raise RuntimeError("wake failed")
+c.deliver_wake = boom
+sys.stdin = __import__("io").StringIO(sys.argv[1] + "\n")
+try: c._main(["ceo-relay", "--repo-slug", "abc"])
+except RuntimeError: pass
+PYEOF
+out=$(relay "after crash" 2>&1); rc=$?
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'already-pending' && [ "$(grep -c 'after crash' "$RD/relays.jsonl")" = 1 ]; then
+    pass "C7 a failure after the append keeps the record and the rerun reports already-pending"
+else fail "C7 a failure after the append keeps the record and the rerun reports already-pending" "rc=$rc $out"; fi
+printf '{"v":1,"event":"relay","id":"tor' >> "$RD/relays.jsonl"
+HT=$(digest abc repo "after torn"); printf '{}' > "$CR/gate/s1.draft-$HT.approved"
+out=$(relay "after torn" 2>&1); rc=$?
+nvalid=$($PY -c 'import json,sys
+n=0
+for l in open(sys.argv[1]):
+    try: json.loads(l); n+=1
+    except ValueError: pass
+print(n)' "$RD/relays.jsonl")
+if [ "$rc" = 0 ] && [ "$nvalid" = 4 ]; then pass "C8 a torn final line is skipped and the next append starts a new line"
+else fail "C8 a torn final line is skipped and the next append starts a new line" "rc=$rc valid=$nvalid $out"; fi
+
+# --- D: director side (real claim-owner, next and take-relay) ---
+DFIX="$TMP/dfix.py"
+cat > "$DFIX" <<'PYFIX'
+import importlib.util, json, os, subprocess, tempfile
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+tmp = os.path.realpath(tempfile.mkdtemp())
+home = os.path.join(tmp, "home")
+repo = os.path.join(home, "Git", "personal", "project")
+os.environ.update(HOME=home, HERDR_COORDINATION_ROOT=os.path.join(tmp, "coord"),
+                  GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                  GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                  GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+for k in ("CLAUDE_CONFIG_DIR", "HERDR_ENV"):
+    os.environ.pop(k, None)
+os.makedirs(repo)
+for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "init"],
+             ["remote", "add", "origin", "https://github.com/acme/widget.git"]):
+    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+spec = importlib.util.spec_from_file_location("core", CORE)
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+slug = c._context_slug(c.repository_context(repo))
+rd = os.path.join(home, ".claude", "herdr-orch", slug)
+
+def run(*a, ok=True):
+    p = subprocess.run(["python3", CORE, *a], capture_output=True, text=True)
+    if ok:
+        assert p.returncode == 0, (a, p.returncode, p.stdout, p.stderr)
+    return p
+
+fence = run("claim-owner", "--repo-slug", slug, "--repo-path", repo, "--session", "S",
+            "--host", "h", "--pid", str(os.getpid())).stdout.strip()
+F = ["--repo-slug", slug, "--session", "S", "--fence", fence]
+agents, wss = os.path.join(tmp, "a.json"), os.path.join(tmp, "w.json")
+open(agents, "w").write('{"result":{"agents":[]}}')
+open(wss, "w").write('{"result":{"workspaces":[]}}')
+os.makedirs(os.path.join(rd, "tasks"), exist_ok=True)
+with open(os.path.join(rd, "asks.jsonl"), "w") as fh:
+    fh.write('{"v":1,"id":"aaaaaaaaaaaa","event":"ask","task":"t-1","question":"q"}\n')
+RELAYS = [{"v": 1, "event": "relay", "id": "r1r1r1r1r1r1", "task": "t-1", "ask": "aaaaaaaaaaaa", "text": "answer yes", "draft": "d1"},
+          {"v": 1, "event": "relay", "id": "r2r2r2r2r2r2", "task": None, "ask": None, "text": "line\u001b[31m", "draft": "d2"}]
+with open(os.path.join(rd, "relays.jsonl"), "w") as fh:
+    fh.write("".join(json.dumps(r) + "\n" for r in RELAYS))
+
+def nxt():
+    return run("next", *F, "--repo-path", repo, "--runtime", "claude", "--agents-json", agents,
+               "--workspaces-json", wss).stdout.splitlines()
+
+def decisions():
+    path = os.path.join(rd, "decisions.jsonl")
+    return [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+PYFIX
+check "D1 and D6 next lists the pending relay with its take-relay command and changed: yes" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+out = nxt()
+i = next(n for n, l in enumerate(out) if l.startswith("relay r1r1r1r1r1r1 scope=ask:aaaaaaaaaaaa text=answer yes"))
+assert out[i + 1].startswith("  next: run ") and "take-relay" in out[i + 1] and "--id r1r1r1r1r1r1" in out[i + 1], out[i + 1]
+assert "changed: yes" in out, out
+PYEOF
+check "D5 control characters in relay text add no line and no raw byte" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+out = nxt()
+assert sum(l.startswith("relay ") for l in out) == 2, out
+assert not any(ord(ch) < 32 and ch != "\n" or ord(ch) == 127 for l in out for ch in l), out
+PYEOF
+check "D2 take-relay appends one owner decision with relay and ask, closing the ask" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+out = run("take-relay", *F, "--id", "r1r1r1r1r1r1").stdout
+d = decisions()
+assert out.startswith("decision: ") and len(d) == 1, (out, d)
+assert (d[0]["relay"], d[0]["ask"], d[0]["source"], d[0]["via"], d[0]["task"], d[0]["text"]) == ("r1r1r1r1r1r1", "aaaaaaaaaaaa", "owner", "ceo", "t-1", "answer yes"), d
+assert c.live_asks(rd) == [], c.live_asks(rd)
+PYEOF
+check "D3 and D4 a second take-relay writes nothing and check-in no longer lists the relay" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+run("take-relay", *F, "--id", "r1r1r1r1r1r1")
+out = run("take-relay", *F, "--id", "r1r1r1r1r1r1").stdout
+assert "already taken" in out and len(decisions()) == 1, (out, decisions())
+assert not any(l.startswith("relay r1r1r1r1r1r1") for l in nxt())
+PYEOF
+check "D7 take-relay with an unknown id exits 2" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+assert run("take-relay", *F, "--id", "nosuchid", ok=False).returncode == 2
+PYEOF
+check "D8 a stale fence prints stale-fence and writes nothing" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+p = run("take-relay", "--repo-slug", slug, "--session", "S", "--fence", "999", "--id", "r2r2r2r2r2r2", ok=False)
+assert p.returncode == 1 and "owner: stale-fence" in p.stdout and decisions() == [], (p.stdout, p.stderr)
+PYEOF
+check "D9 a symlinked relays.jsonl is reported unreadable" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+real = os.path.join(rd, "relays.real")
+os.rename(os.path.join(rd, "relays.jsonl"), real)
+os.symlink(real, os.path.join(rd, "relays.jsonl"))
+out = nxt()
+assert "unreadable-record relays.jsonl" in out and not any(l.startswith("relay ") for l in out), out
+PYEOF
+
+check "C9 and C10 a relay already taken reports already-taken and writes and registers nothing" $PY - "$DFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+gate = os.path.join(tmp, "gate"); os.makedirs(gate)
+env = dict(os.environ, DOTFILES_POST_GATE_DIR=gate, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID="")
+def relay(text, *extra):
+    return subprocess.run(["python3", CORE, "ceo-relay", "--repo-slug", slug, *extra],
+                          input=text + "\n", capture_output=True, text=True, env=env)
+for text, extra, scope in (("go repo", (), "repo"), ("go ask", ("--ask", "aaaaaaaaaaaa"), "ask:aaaaaaaaaaaa")):
+    digest = c.relay_digest(slug, scope, text)
+    open(os.path.join(gate, f"s1.draft-{digest}.approved"), "w").write("{}")
+    first = relay(text, *extra)
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    rid = first.stdout.split()[1]
+    run("take-relay", *F, "--id", rid)
+    n = len(open(os.path.join(rd, "relays.jsonl")).readlines())
+    again = relay(text, *extra)
+    assert again.returncode == 0 and f"relay: {rid} {slug} already-taken" in again.stdout, (again.stdout, again.stderr)
+    assert len(open(os.path.join(rd, "relays.jsonl")).readlines()) == n
+    assert not [f for f in os.listdir(gate) if f.endswith(".pending")], os.listdir(gate)
+PYEOF
+cleargate
+gcall '{"hook_event_name":"UserPromptSubmit","session_id":"s9","prompt":"x"}' >/dev/null
+if [ "$(cat "$GATE"/pid-[0-9]*.sid 2>/dev/null)" = s9 ]; then pass "G23 UserPromptSubmit writes the pid map for the payload session"
+else fail "G23 UserPromptSubmit writes the pid map for the payload session" "$(ls "$GATE")"; fi
+check "G24 a heredoc save with an empty body is refused" test "$(bc "$(printf "python3 $HO save --repo $FOLDER --runtime claude --task ceo-items --brief-file - <<'CEO_BRIEF'\nCEO_BRIEF")")" = 2
+
+expect "G25 an unrelated hook event exits 0" 0 "$(gcall '{"hook_event_name":"Stop","session_id":"s1"}')"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
