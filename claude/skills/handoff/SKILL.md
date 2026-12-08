@@ -41,6 +41,10 @@ uv run --no-project --python '>=3.11' --offline --no-cache python "$HELPER" veri
   --repo "$REPO" --runtime "$RUNTIME" --task "$TASK"
 ```
 
+A `--repo` directory outside any git work tree uses folder mode (no base or
+working-tree record, no `--base`, verify checks the directory only); pass
+`--brief-file -` to read the brief from stdin in either mode.
+
 Add `--personal` consistently when that override applies. Supply `--base SHA`
 to save a known task base; otherwise the helper records the saved HEAD as the
 base and labels that choice, without inventing a fork point. `--owner-id TOKEN`
