@@ -243,6 +243,7 @@ linux_case_home_install() {
 # linux.sh: installer leaves no brew anywhere; must exit 1 naming both paths before any eval.
 linux_case_no_brew() {
     lt=$(mktemp -d) || return 1
+    ! system_brew || { rm -rf "$lt"; return 77; }
     mkdir -p "$lt/bin" "$lt/home"
     printf '%s\n' '#!/bin/sh' 'echo true' >"$lt/bin/curl"
     chmod +x "$lt/bin/curl"
