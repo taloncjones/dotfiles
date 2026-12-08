@@ -280,6 +280,13 @@ or `unparseable`, no review result, and nonempty errors, and names the
 substitute in its result. A Claude runtime in a Codex-routed seat without
 that record is incomplete. A timeout, a success or a pre-launch failure
 cannot back a substitute.
+One more cause exists, `content_filter`: a herdr ship gate may run a
+Codex-routed seat on Claude by owner decision after that seat's Codex run in
+an earlier gate on the same PR ended on Codex's cybersecurity content filter.
+The record carries the decision id, the refused attempt and that gate's
+report, and the evaluator accepts it only when `expected.owner_override`
+names the same decision and digests; the result and the APPROVE marker name
+the override.
 
 Use the shared resolver for every seat. Preserve the original repository's
 account route; a personal Claude route unsets `CLAUDE_CONFIG_DIR`. The finder

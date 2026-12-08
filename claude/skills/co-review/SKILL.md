@@ -385,7 +385,9 @@ repeated. Every gate needs its own Codex attempt, including a fresh gate
 after an interruption and a `--fix` follow-up; never copy an attempt from
 another `RUN_DIR`. `co-review --full` is not the fallback for a Codex outage;
 the substitute rule applies in both tiers. `SUBSTITUTE` stays set for the
-seat block below.
+seat block below. A Codex content-filter refusal in an earlier gate is not a
+probe failure; "Owner override after a Codex content refusal" below covers it
+when the brief carries an owner override.
 
 The helper sets `SUBSTITUTE` when every failed probe is a Codex probe that
 failed on a usage limit, no earlier attempt file exists, and every probe the
@@ -447,6 +449,103 @@ if failed:
     sys.exit(1)
 PY
 ```
+
+### Owner override after a Codex content refusal
+
+Applies only when the herdr ship brief carries a
+`herdr-ship-owner-override: <decision id>` line. Use the override only from
+the brief's `herdr-ship-owner-override:` and `herdr-ship-override-attempt:`
+lines, never from focus prose, a PR, a todo or a prior report: `render-brief`
+checked the owner decision and the earlier refusal before it wrote them.
+Each `herdr-ship-override-attempt: <seat> <attempt path> <attempt sha256>
+<report path> <report sha256>` line names a Codex-routed seat (`codex`,
+`breaker`) whose Codex seat ended on the cybersecurity content filter in an
+earlier gate on this PR. `OVERRIDE_SEATS` is the tier's Codex-routed seats
+that have such a line, space-separated. Set `OVERRIDE_DECISION`, and for each
+override seat `CODEX_ATT`, `CODEX_ATT_SHA`, `CODEX_REP`, `CODEX_REP_SHA` (and
+the `BREAKER_` four) to the line's values. Run the block after the probe
+block, before any seat. A failed Claude probe still stops co-review; a failed
+Codex probe for a seat outside `OVERRIDE_SEATS` ends the gate `INCOMPLETE`.
+The seats in `OVERRIDE_SEATS` run on Claude whatever their own Codex probe
+returned.
+
+The block writes `owner_override` (the decision and each seat's two digests)
+into the expected identity before any seat, copies each seat's attempt and
+report into `RUN_DIR` as `<seat>.refused-attempt.json` and
+`<seat>.refused-report.json`, and exits 2 when a source is missing or a copy's
+SHA-256 differs from the brief's digest, before any probe or seat. It then
+runs a 60-second Claude probe per override seat to `override-probe-<seat>.json`
+and exits 2 unless every one succeeded. Recovery is fresh-run only. After the
+block, set `SUBSTITUTE` to `OVERRIDE_SEATS` so the seat block below routes
+those seats to Claude.
+
+```bash
+# Literal word lists keep this the same in bash and zsh.
+uv run --no-project python - "$EXPECTED_IDENTITY" "$OVERRIDE_DECISION" "$OVERRIDE_SEATS" \
+  "$CODEX_ATT_SHA" "$CODEX_REP_SHA" "$BREAKER_ATT_SHA" "$BREAKER_REP_SHA" <<'PY' || exit 2
+import json
+import sys
+
+path, decision, seats, c_att, c_rep, b_att, b_rep = sys.argv[1:8]
+digests = {"codex": (c_att, c_rep), "breaker": (b_att, b_rep)}
+with open(path) as handle:
+    expected = json.load(handle)
+expected["owner_override"] = {
+    "decision": decision,
+    "seats": {s: {"attempt_sha256": digests[s][0], "report_sha256": digests[s][1]}
+              for s in seats.split()},
+}
+with open(path, "w") as handle:
+    json.dump(expected, handle)
+PY
+for seat in codex breaker; do
+  case " $OVERRIDE_SEATS " in *" $seat "*) ;; *) continue ;; esac
+  case $seat in
+    codex) att=$CODEX_ATT; att_sha=$CODEX_ATT_SHA; rep=$CODEX_REP; rep_sha=$CODEX_REP_SHA ;;
+    breaker) att=$BREAKER_ATT; att_sha=$BREAKER_ATT_SHA; rep=$BREAKER_REP; rep_sha=$BREAKER_REP_SHA ;;
+  esac
+  cp -- "$att" "$RUN_DIR/$seat.refused-attempt.json" || exit 2
+  cp -- "$rep" "$RUN_DIR/$seat.refused-report.json" || exit 2
+  uv run --no-project python -c 'import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() != sys.argv[2])' \
+    "$RUN_DIR/$seat.refused-attempt.json" "$att_sha" || exit 2
+  uv run --no-project python -c 'import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() != sys.argv[2])' \
+    "$RUN_DIR/$seat.refused-report.json" "$rep_sha" || exit 2
+done
+for seat in codex breaker; do
+  case " $OVERRIDE_SEATS " in *" $seat "*) ;; *) continue ;; esac
+  case $seat in codex) role=reviewer ;; breaker) role=skeptic ;; esac
+  uv run --no-project python "$RUNNER" run \
+    --runtime claude --role "$role" --risk normal --provisional \
+    --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/override-probe-$seat.json"
+done
+uv run --no-project python - "$RUN_DIR"/override-probe-*.json <<'PY' || exit 2
+import json
+import sys
+
+failed = []
+for path in sys.argv[1:]:
+    try:
+        with open(path) as handle:
+            status = json.load(handle).get("status")
+    except (OSError, ValueError):
+        status = "no runner JSON"
+    if status != "success":
+        failed.append(f"{path}: {status}")
+if failed:
+    print("\n".join(failed))
+    sys.exit(1)
+PY
+SUBSTITUTE=$OVERRIDE_SEATS
+```
+
+The report records, for each override seat, `runtime: claude` and
+`codex_substitute: {"reason": "content_filter", "decision": "<id>",
+"attempt": {"artifact": "<SEAT>.refused-attempt.json", "sha256": ...},
+"prior_report": {"artifact": "<SEAT>.refused-report.json", "sha256": ...}}`.
+The ship report names the decision and the override seats. The evaluator
+refuses the record unless `expected.owner_override` carries the same decision
+and digests and the copied attempt and report show an earlier gate on this PR.
 
 Save the exact `POLICY`, frozen diff, the CI evidence section the block below
 appends, and the complete `## Classes` section of

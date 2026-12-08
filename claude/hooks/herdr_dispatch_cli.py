@@ -526,6 +526,8 @@ def _dispatch_parser() -> argparse.ArgumentParser:
     gate.add_argument("--phase", required=True, choices=("review", "ship"))
     gate.add_argument("--tier", default=None, choices=("full", "delta"))
     gate.add_argument("--prior-handoff", default=None)
+    gate.add_argument("--owner-override", default=None, metavar="DECISION_ID",
+                      help="ship gate: run Codex seats on Claude by this owner decision")
     budget = gate.add_mutually_exclusive_group()
     budget.add_argument("--infra-rerun", action="store_true",
                         help="count this dispatch as an automatic re-run of a lost gate")
@@ -619,7 +621,8 @@ def main(argv: list[str] | None = None) -> int:
                 task_id=args.task_id, session=args.session, fence=args.fence,
                 phase=args.phase, focus_file=args.focus_file, tier=args.tier,
                 prior_handoff=args.prior_handoff, personal=args.personal,
-                infra_rerun=args.infra_rerun, owner_approved=args.owner_approved)
+                infra_rerun=args.infra_rerun, owner_approved=args.owner_approved,
+                owner_override=args.owner_override)
         else:
             output = herdr_dispatch.wake(
                 args.thread_id,

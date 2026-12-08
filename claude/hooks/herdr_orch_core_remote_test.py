@@ -93,7 +93,7 @@ class RemoteTests(unittest.TestCase):
     def test_ship_values_accept_alias_origin(self):
         record = {"pr_number": 7, "review_head_sha": "a" * 40, "worktree": "/w", "base_ref": "origin/main",
                   "task_id": "t"}
-        ns = mock.Mock(tier="full", prior_handoff=None)
+        ns = mock.Mock(tier="full", prior_handoff=None, owner_override=None)
         blocks = {"ship-tier-full": "full"}
 
         def run(remote):

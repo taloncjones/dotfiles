@@ -31,6 +31,8 @@ DELTA_MAX_LINES = 150
 _BLAST_RADIUS = ("bounded", "unbounded")
 _SUBSTITUTE_REASONS = ("quota", "auth", "unavailable")
 _FAILED_CODEX_STATUSES = ("error", "unparseable")
+_CONTENT_FILTER_TEXT = "flagged for possible cybersecurity risk"
+_OVERRIDE_DECISION = re.compile(r"[0-9a-f]{12}")
 _AXES = (
     "ownership_authority",
     "dependency_boundaries",
@@ -266,8 +268,90 @@ def _substitute_cause(seat: dict, root: Path) -> tuple[str | None, Path | None]:
     return None, resolved
 
 
+def content_filter_refusal(payload: object) -> bool:
+    """True for a Codex runner JSON that ended on the cybersecurity content filter."""
+    if not isinstance(payload, dict) or payload.get("runtime") != "codex":
+        return False
+    if payload.get("status") not in _FAILED_CODEX_STATUSES:
+        return False
+    errors_field = payload.get("errors")
+    return isinstance(errors_field, list) and any(
+        isinstance(item, str) and _CONTENT_FILTER_TEXT in item.lower() for item in errors_field
+    )
+
+
+def _load_json_artifact(
+    entry: dict, root: Path, label: str
+) -> tuple[object, Path | None, str | None]:
+    """Return (payload, path, None) for a digest-bound in-root JSON artifact, else a cause."""
+    resolved, errors = _load_preconditions()._artifact(entry, root, label)
+    if errors:
+        return None, None, errors[0]
+    try:
+        return json.loads(resolved.read_bytes().decode("utf-8")), resolved, None
+    except (OSError, ValueError):
+        return None, None, f"{label} is not a JSON object"
+
+
+def _override_cause(
+    name: str, seat: dict, root: Path, report: dict, expected: dict
+) -> tuple[str | None, Path | None, str]:
+    """Return (cause, None, "") or (None, resolved attempt path, prior run_id) for a content_filter record."""
+    fail = lambda cause: (cause, None, "")  # noqa: E731
+    if seat.get("runtime") != "claude":
+        return fail("seat runtime is not claude")
+    record = seat["codex_substitute"]
+    if set(record) != {"reason", "decision", "attempt", "prior_report"}:
+        return fail("record keys must be reason, decision, attempt and prior_report")
+    override = expected.get("owner_override")
+    seats = override.get("seats") if isinstance(override, dict) else None
+    entry = seats.get(name) if isinstance(seats, dict) else None
+    decision = record["decision"]
+    if (
+        not isinstance(decision, str)
+        or not _OVERRIDE_DECISION.fullmatch(decision)
+        or not isinstance(entry, dict)
+        or decision != override.get("decision")
+    ):
+        return fail("no owner decision covers this seat")
+    attempt, prior_ref = record["attempt"], record["prior_report"]
+    for ref, label in ((attempt, "attempt"), (prior_ref, "prior report")):
+        if (
+            not isinstance(ref, dict)
+            or set(ref) != {"artifact", "sha256"}
+            or not _nonempty(ref.get("artifact"))
+            or not _nonempty(ref.get("sha256"))
+        ):
+            return fail(f"{label} keys must be artifact and sha256")
+    if (attempt["sha256"] != entry.get("attempt_sha256")
+            or prior_ref["sha256"] != entry.get("report_sha256")):
+        return fail("evidence does not match the owner override")
+    payload, resolved, cause = _load_json_artifact(attempt, root, "attempt")
+    if cause is not None:
+        return fail(cause)
+    if not content_filter_refusal(payload):
+        return fail("attempt is not a codex content-filter refusal")
+    prior, _, cause = _load_json_artifact(prior_ref, root, "prior report")
+    if cause is not None:
+        return fail(cause)
+    prior_seat = prior.get("seats", {}).get(name) if isinstance(prior, dict) else None
+    prior_run = prior.get("run_id") if isinstance(prior, dict) else None
+    if not (
+        isinstance(prior_seat, dict)
+        and prior.get("pr_number") == report.get("pr_number")
+        and prior.get("repository") == report.get("repository")
+        and _nonempty(prior_run)
+        and prior_run != report.get("run_id")
+        and prior_seat.get("runtime") == "codex"
+        and prior_seat.get("sha256") == attempt["sha256"]
+    ):
+        return fail("prior report is not an earlier gate on this PR")
+    return None, resolved, prior_run
+
+
 def _substitutes(
-    tier: str, seats: dict, root: Path, reasons: list[str], visible: list[str]
+    tier: str, seats: dict, root: Path, reasons: list[str], visible: list[str],
+    report: dict, expected: dict,
 ) -> set[str]:
     """Validate codex_substitute records for the tier's seats; return substituted names."""
     codex_routed = set(_CODEX_SEATS[tier])
@@ -286,7 +370,12 @@ def _substitutes(
             if seat.get("runtime") == "claude":
                 reasons.append(f"seat {name} ran on claude without a codex_substitute")
             continue
-        cause, resolved = _substitute_cause(seat, root)
+        record = seat["codex_substitute"]
+        override = isinstance(record, dict) and record.get("reason") == "content_filter"
+        if override:
+            cause, resolved, prior_run = _override_cause(name, seat, root, report, expected)
+        else:
+            cause, resolved = _substitute_cause(seat, root)
         if cause is not None:
             reasons.append(f"seat {name} codex_substitute is invalid: {cause}")
             continue
@@ -298,12 +387,18 @@ def _substitutes(
             )
             continue
         seen[key] = name
-        record = seat["codex_substitute"]
-        visible.append(
-            f"seat {name} ran on claude after a failed codex attempt "
-            f"({record['reason']}): {record['attempt']['artifact']} "
-            f"sha256={record['attempt']['sha256']}"
-        )
+        if override:
+            visible.append(
+                f"seat {name} ran on claude by owner decision {record['decision']} "
+                f"after a codex content-filter refusal in run {prior_run}: "
+                f"{record['attempt']['artifact']} sha256={record['attempt']['sha256']}"
+            )
+        else:
+            visible.append(
+                f"seat {name} ran on claude after a failed codex attempt "
+                f"({record['reason']}): {record['attempt']['artifact']} "
+                f"sha256={record['attempt']['sha256']}"
+            )
         substituted.add(name)
     return substituted
 
@@ -665,7 +760,7 @@ def evaluate(report: dict, expected: dict, artifact_root: Path) -> dict:
             block = _artifact_ok(seats[name], artifact_root, name, reasons)
             if block is not None:
                 blocks[name] = block
-        substituted = _substitutes(tier, seats, artifact_root, reasons, visible)
+        substituted = _substitutes(tier, seats, artifact_root, reasons, visible, report, expected)
         if tier in ("light", "small"):
             runtimes = set()
             for name in required:
@@ -732,6 +827,13 @@ def evaluate(report: dict, expected: dict, artifact_root: Path) -> dict:
     return result
 
 
+def _substitute_line(name: str, record: dict) -> str:
+    if record["reason"] == "content_filter":
+        return (f"- Substitute: {name} seat ran on claude by owner decision "
+                f"{record['decision']} after a codex content-filter refusal")
+    return f"- Substitute: {name} seat ran on claude after a codex {record['reason']} failure"
+
+
 def audit_comment(report: dict, expected: dict, report_path: Path) -> str | None:
     """The PR audit comment for an APPROVE report, or None."""
     root = report_path.resolve().parent
@@ -750,8 +852,7 @@ def audit_comment(report: dict, expected: dict, report_path: Path) -> str | None
         prior_fields = f" prior_run={delta['prior_run']} prior_head={delta['prior_head']}"
         prior_lines = (f"- Prior: {delta['prior_run']} at {delta['prior_head']}",)
     substitute_lines = tuple(
-        f"- Substitute: {name} seat ran on claude after a codex "
-        f"{seats[name]['codex_substitute']['reason']} failure"
+        _substitute_line(name, seats[name]["codex_substitute"])
         for name in _TIER_SEATS[tier]
         if isinstance(seats.get(name), dict) and "codex_substitute" in seats[name]
     )
@@ -932,9 +1033,10 @@ def _report_artifacts(report: dict) -> list[str]:
         if not isinstance(seat, dict):
             continue
         names.append(seat.get("artifact"))
-        attempt = (seat.get("codex_substitute") or {}).get("attempt")
-        if isinstance(attempt, dict):
-            names.append(attempt.get("artifact"))
+        for key in ("attempt", "prior_report"):
+            ref = (seat.get("codex_substitute") or {}).get(key)
+            if isinstance(ref, dict):
+                names.append(ref.get("artifact"))
     for key in ("diff", "ci"):
         entry = (report.get("preconditions") or {}).get(key)
         if isinstance(entry, dict):
@@ -1124,6 +1226,19 @@ def schema() -> dict:
                 "runtime codex; status error or unparseable; "
                 "result absent or null; at least one nonempty string in errors"
             ),
+            "owner_override": {
+                "reason": "content_filter",
+                "seat_field": {
+                    "reason": "content_filter",
+                    "decision": "12 hex owner decision id, equal to expected.owner_override.decision",
+                    "attempt": "artifact and sha256 of the earlier Codex content-filter refusal",
+                    "prior_report": "artifact and sha256 of the earlier gate's report.json",
+                },
+                "expected_block": {
+                    "decision": "12 hex owner decision id",
+                    "seats": {"<seat>": {"attempt_sha256": "64 hex", "report_sha256": "64 hex"}},
+                },
+            },
         },
     }
 
