@@ -6836,10 +6836,14 @@ RELAYS_FILE = "relays.jsonl"
 RELAY_ASK_RE = re.compile(r"[0-9a-f]{12}\Z")
 
 
+def relay_full_digest(slug, scope, text) -> str:
+    blob = json.dumps({"relay": slug, "scope": scope, "text": text}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def relay_digest(slug, scope, text) -> str:
     """Draft hash for one relay: repository, scope (task:<id>, ask:<id> or repo) and text."""
-    blob = json.dumps({"relay": slug, "scope": scope, "text": text}, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
+    return relay_full_digest(slug, scope, text)[:8]
 
 
 def read_relays(rd):
@@ -6964,9 +6968,11 @@ def _ceo_relay(ns, root) -> int:
         print("relay: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
         return 1
     gate = ppg.gate_dir()
-    if not ppg.spend_draft(gate, sid, digest):
-        shown = f"Relay to director:{slug} ({scope}): {text}"
-        ppg.register_draft(gate, sid, digest, [], shown, time.time())
+    shown = f"Relay to director:{slug} ({scope}): {text}"
+    full = relay_full_digest(slug, scope, text)
+    import ceo_guard
+    if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
+        ppg.register_draft(gate, sid, digest, [full], shown, time.time())
         print("\n".join(_relay_instructions(digest, shown)))
         if ppg.draft_path(gate, sid, digest, "spent").exists():
             print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")

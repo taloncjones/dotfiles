@@ -99,6 +99,10 @@ the post gate, which reuses the `pr_post_guard.py` draft store:
   shape.
 - The owner's answer approves or dismisses the draft (the guard's PostToolUse
   hook). The identical retry spends the approval and is admitted once.
+- The 8-hex label can collide, so a spend also compares the approved draft's
+  stored shown text and full SHA-256 with the call. A different call that
+  shares the label is refused and leaves the approval unspent. `ceo-relay`
+  applies the same check.
 - A write whose shown text exceeds 2000 characters is refused without a
   draft; the CEO prints it for the owner to post.
 - A spent draft means "admitted once", not "posted". When a retry follows a

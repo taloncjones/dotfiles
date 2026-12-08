@@ -438,6 +438,41 @@ GATE_RO="$TMP/gate-ro"; : > "$GATE_RO"
 rc=$(printf '%s' "$(pl PreToolUse s1 Bash "$($PY -c 'import json,sys; print(json.dumps({"command":sys.argv[1]}))' "$RELAYCMD")")" | DOTFILES_POST_GATE_DIR="$GATE_RO/sub" $PY "$GUARD" --core /x/hooks/herdr_orch_core.py --folder $FOLDER >/dev/null 2>&1; echo $?)
 expect "G22 an unwritable gate directory refuses the relay call" 2 "$rc"
 
+# B1: one approval never covers a different call that shares the 8-hex label
+check "G26 an approval for call A does not admit a different call B with the same label" $PY - "$GUARD" "$TMP" <<'PYEOF'
+import json, os, subprocess, sys, tempfile
+sys.path.insert(0, "claude/hooks")
+import ceo_guard
+guard, tmp = sys.argv[1:3]
+tool = "mcp__claude_ai_Atlassian__addCommentToJiraIssue"
+def inp(i): return {"issueIdOrKey": "A-1", "commentBody": f"status update ref {i}"}
+seen = {}
+i = 0
+while True:
+    d = ceo_guard.draft_digest(tool, inp(i))
+    if d in seen:
+        a, b = inp(seen[d]), inp(i)
+        break
+    seen[d] = i
+    i += 1
+gate = tempfile.mkdtemp(dir=tmp)
+env = dict(os.environ, DOTFILES_POST_GATE_DIR=gate)
+def call(tool_input):
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": tool, "tool_input": tool_input}
+    return subprocess.run(["python3", guard, "--core", "/x/hooks/herdr_orch_core.py", "--folder", "/x/Git/work"],
+                          input=json.dumps(payload), capture_output=True, text=True, env=env)
+assert call(a).returncode == 2
+pending = os.path.join(gate, f"s1.draft-{d}.pending")
+approved = os.path.join(gate, f"s1.draft-{d}.approved")
+os.rename(pending, approved)
+refused = call(b)
+assert refused.returncode == 2, (refused.stdout, refused.stderr)
+assert os.path.exists(approved) and not os.path.exists(os.path.join(gate, f"s1.draft-{d}.spent")), os.listdir(gate)
+assert call(a).returncode == 0
+assert os.path.exists(os.path.join(gate, f"s1.draft-{d}.spent"))
+PYEOF
+cleargate
+
 # --- C: ceo-relay verb ---
 CR="$TMP/relay"; mkdir -p "$CR/home/.claude/herdr-orch/abc/tasks" "$CR/gate" "$CR/coord"
 printf '{}' > "$CR/home/.claude/herdr-orch/abc/owner.json"
@@ -446,6 +481,14 @@ cenv() { env HOME="$CR/home" CLAUDE_CONFIG_DIR="$CR/home/.claude" HERDR_COORDINA
 relay() {   # relay <text> [args...]: run ceo-relay as session s1
     t="$1"; shift
     printf '%s\n' "$t" | cenv $PY "$CORE" ceo-relay --repo-slug abc "$@"
+}
+approve_relay() {   # approve_relay <gate dir> <slug> <scope> <text>: write the approved draft record ceo-relay expects
+    $PY -c 'import json, sys; sys.path.insert(0, "claude/hooks")
+import herdr_orch_core as c
+gate, slug, scope, text = sys.argv[1:5]
+shown = f"Relay to director:{slug} ({scope}): {text}"
+rec = {"v": 3, "created": 0, "argv": [c.relay_full_digest(slug, scope, text)], "text": shown, "cwd": ""}
+open(f"{gate}/s1.draft-{c.relay_digest(slug, scope, text)}.approved", "w").write(json.dumps(rec))' "$@"
 }
 digest() { env HOME="$CR/home" $PY -c 'import sys; sys.path.insert(0,"claude/hooks"); import herdr_orch_core as c; print(c.relay_digest(*sys.argv[1:4]))' "$@"; }
 out=$(relay "ship it" 2>&1); rc=$?
@@ -468,7 +511,7 @@ printf '{"v":1,"id":"aaaaaaaaaaaa","event":"ask","task":"t-1","question":"q"}\n'
 out=$(relay "x" --ask bbbbbbbbbbbb 2>&1); rc=$?
 if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q unknown-ask; then pass "C4a --ask unknown exits 1"; else fail "C4a --ask unknown exits 1" "rc=$rc $out"; fi
 HA=$(digest abc ask:aaaaaaaaaaaa "answer yes")
-printf '{}' > "$CR/gate/s1.draft-$HA.approved"
+approve_relay "$CR/gate" abc ask:aaaaaaaaaaaa "answer yes"
 out=$(relay "answer yes" --ask aaaaaaaaaaaa 2>&1); rc=$?
 if [ "$rc" = 0 ] && grep -q '"task": "t-1"' "$RD/relays.jsonl" && grep -q '"ask": "aaaaaaaaaaaa"' "$RD/relays.jsonl"; then
     pass "C4b --ask live takes the ask's task"
@@ -478,7 +521,41 @@ if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'not-a-repo'; then pass "C5 a s
 a=$(digest abc repo t); b=$(digest abd repo t); c=$(digest abc task:x t); d=$(digest abc repo u)
 if [ "$a" != "$b" ] && [ "$a" != "$c" ] && [ "$a" != "$d" ]; then pass "C6 slug, scope and text each change the digest"; else fail "C6 slug, scope and text each change the digest" "$a $b $c $d"; fi
 
-HC=$(digest abc repo "after crash"); printf '{}' > "$CR/gate/s1.draft-$HC.approved"
+check "C11 an approval for relay A does not write a different relay B with the same label" env CORE="$CORE" TMP="$TMP" $PY - <<'PYEOF'
+import os, subprocess, sys, tempfile
+sys.path.insert(0, "claude/hooks")
+import herdr_orch_core as c
+core = os.environ["CORE"]; tmp = os.environ["TMP"]
+seen = {}
+i = 0
+while True:
+    d = c.relay_digest("abc", "repo", f"hold merges until Friday ref {i}")
+    if d in seen:
+        a, b = f"hold merges until Friday ref {seen[d]}", f"hold merges until Friday ref {i}"
+        break
+    seen[d] = i
+    i += 1
+home = tempfile.mkdtemp(dir=tmp)
+rd = os.path.join(home, ".claude", "herdr-orch", "abc")
+os.makedirs(os.path.join(rd, "tasks")); open(os.path.join(rd, "owner.json"), "w").write("{}")
+gate = os.path.join(home, "gate"); os.makedirs(gate)
+env = dict(os.environ, HOME=home, CLAUDE_CONFIG_DIR=os.path.join(home, ".claude"), HERDR_COORDINATION_ROOT=os.path.join(home, "coord"),
+           DOTFILES_POST_GATE_DIR=gate, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID="")
+def relay(text):
+    return subprocess.run(["python3", core, "ceo-relay", "--repo-slug", "abc"], input=text + "\n", capture_output=True, text=True, env=env)
+assert relay(a).returncode == 3
+approved = os.path.join(gate, f"s1.draft-{d}.approved")
+os.rename(os.path.join(gate, f"s1.draft-{d}.pending"), approved)
+refused = relay(b)
+assert refused.returncode == 3, (refused.stdout, refused.stderr)
+assert not os.path.exists(os.path.join(rd, "relays.jsonl")), "relay B was written"
+assert os.path.exists(approved)
+ok = relay(a)
+assert ok.returncode == 0, (ok.stdout, ok.stderr)
+assert a in open(os.path.join(rd, "relays.jsonl")).read()
+PYEOF
+
+approve_relay "$CR/gate" abc repo "after crash"
 cenv $PY - "after crash" <<'PYEOF' >/dev/null 2>&1
 import sys; sys.path.insert(0, "claude/hooks")
 import herdr_orch_core as c
@@ -493,7 +570,7 @@ if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'already-pending' && [ "$(grep 
     pass "C7 a failure after the append keeps the record and the rerun reports already-pending"
 else fail "C7 a failure after the append keeps the record and the rerun reports already-pending" "rc=$rc $out"; fi
 printf '{"v":1,"event":"relay","id":"tor' >> "$RD/relays.jsonl"
-HT=$(digest abc repo "after torn"); printf '{}' > "$CR/gate/s1.draft-$HT.approved"
+approve_relay "$CR/gate" abc repo "after torn"
 out=$(relay "after torn" 2>&1); rc=$?
 nvalid=$($PY -c 'import json,sys
 n=0
@@ -618,7 +695,9 @@ def relay(text, *extra):
                           input=text + "\n", capture_output=True, text=True, env=env)
 for text, extra, scope in (("go repo", (), "repo"), ("go ask", ("--ask", "aaaaaaaaaaaa"), "ask:aaaaaaaaaaaa")):
     digest = c.relay_digest(slug, scope, text)
-    open(os.path.join(gate, f"s1.draft-{digest}.approved"), "w").write("{}")
+    shown = f"Relay to director:{slug} ({scope}): {text}"
+    rec = {"v": 3, "created": 0, "argv": [c.relay_full_digest(slug, scope, text)], "text": shown, "cwd": ""}
+    open(os.path.join(gate, f"s1.draft-{digest}.approved"), "w").write(json.dumps(rec))
     first = relay(text, *extra)
     assert first.returncode == 0, (first.stdout, first.stderr)
     rid = first.stdout.split()[1]

@@ -54,9 +54,24 @@ def is_read_tool(tool) -> bool:
     return lowered in READ_NAMES or lowered.startswith(READ_PREFIXES)
 
 
-def draft_digest(name, tool_input) -> str:
+def full_digest(name, tool_input) -> str:
     blob = json.dumps({"tool": name, "input": tool_input}, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def draft_digest(name, tool_input) -> str:
+    return full_digest(name, tool_input)[:8]
+
+
+def spend_matching(ppg, directory, sid, digest, shown, full) -> bool:
+    """Spend the approved draft only when its stored text and full hash match this call.
+
+    The 8-hex label can collide, so the label alone never proves the owner saw this call.
+    """
+    record = ppg.read_json(ppg.draft_path(directory, sid, digest, "approved"))
+    if not isinstance(record, dict) or record.get("text") != shown or record.get("argv") != [full]:
+        return False
+    return ppg.spend_draft(directory, sid, digest)
 
 
 def shown_text(name, tool_input) -> str:
@@ -77,16 +92,18 @@ def tracker_write(payload, name, tool_input):
     if not isinstance(sid, str) or not ppg.SID_RE.fullmatch(sid):
         return f"[X] ceo guard: {name} needs a session id for its post draft; call refused"
     directory = ppg.gate_dir()
-    digest = draft_digest(name, tool_input)
-    if ppg.draft_path(directory, sid, digest, "approved").exists():
-        if ppg.spend_draft(directory, sid, digest):
-            return None
-        return f"[X] ceo guard: draft {digest} was already used by another call"
+    full = full_digest(name, tool_input)
+    digest = full[:8]
     text = shown_text(name, tool_input)
+    if ppg.draft_path(directory, sid, digest, "approved").exists():
+        if spend_matching(ppg, directory, sid, digest, text, full):
+            return None
+        return (f"[X] ceo guard: draft {digest} was approved for a different call or already used; "
+                "it stays unspent. Ask the owner about this call as a new draft")
     if len(text) > ppg.SHOWN_LIMIT:
         return (f"[X] ceo guard: the text of {name} is over {ppg.SHOWN_LIMIT} characters, "
                 "so the owner cannot approve it here; print the draft for the owner to post")
-    ppg.register_draft(directory, sid, digest, [], text, time.time())
+    ppg.register_draft(directory, sid, digest, [full], text, time.time())
     lines = [f"[X] ceo guard: {name} posts to a tracker and needs the owner's go first.",
              f"draft {digest}", text]
     if ppg.draft_path(directory, sid, digest, "spent").exists():
@@ -106,7 +123,6 @@ def bind_session(payload):
         return "[X] ceo guard: ceo-relay needs a session id; call refused"
     try:
         directory = ppg.gate_dir()
-        directory.mkdir(parents=True, exist_ok=True)
         ppg.write_atomic(directory / f"pid-{os.getppid()}.sid", sid)
     except OSError:
         return "[X] ceo guard: could not bind the session for ceo-relay; call refused"
