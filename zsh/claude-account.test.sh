@@ -718,9 +718,11 @@ fi
 # --- ceo launcher ---
 mkdir -p "$SBHOME/Git/personal/repo" "$SBHOME/Git/work/proj2"
 git init -q "$SBHOME/Git/personal/repo"
-ceo_settings() {    # ceo_settings <account_root> <deny list>
+ceo_settings() {    # ceo_settings <account_root> <deny list> <folder>
     core="$1/hooks/herdr_orch_core.py"
-    printf '%s' '{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$2"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 '"$1"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
+    guard="python3 $1/hooks/ceo_guard.py --core $core --folder $3"
+    allow='"Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)","Bash(python3 '"$core"' ceo-relay:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py list:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py load:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py save:*)","Bash(bash '"$1"'/skills/lib/work-state.sh:*)"'
+    printf '%s' '{"permissions":{"allow":['"$allow"'],"deny":['"$2"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"'"$guard"'"}]}],"PostToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"'"$guard"'"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'"$guard"'"}]}]}}'
 }
 rec="$TMP/rec"; : >"$rec"
 RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
@@ -731,14 +733,14 @@ if [ "$rc" = 2 ] && [ ! -s "$rec" ] && grep -q 'not inside one' "$TMP/err"; then
 else
     fail "ceo refuses inside a git work tree (rc=$rc)"
 fi
-PS=$(ceo_settings "$SBHOME/.claude" '"Read(~/.claude-work/**)"')
+PS=$(ceo_settings "$SBHOME/.claude" '"Read(~/.claude-work/**)"' "$SBHOME/Git/personal")
 run_case "ceo personal argv has allow, deny and guard hook" \
     "$SBHOME/Git/personal" "ceo" "UNSET" \
-    "--agent ceo --permission-mode default --settings $PS"
-WS=$(ceo_settings "$SBHOME/.claude-work" '"Read(~/.claude/**)","Read(~/Git/personal/**)"')
+    "--agent ceo --permission-mode auto --settings $PS"
+WS=$(ceo_settings "$SBHOME/.claude-work" '"Read(~/.claude/**)","Read(~/Git/personal/**)"' "$SBHOME/Git/work")
 run_case "ceo work argv has allow, deny and guard hook" \
     "$SBHOME/Git/work" "ceo" "$SBHOME/.claude-work" \
-    "--agent ceo --permission-mode default --settings $WS"
+    "--agent ceo --permission-mode auto --settings $WS"
 run_case "ceo caller permission mode replaces the default and keeps the hook" \
     "$SBHOME/Git/work" "ceo --permission-mode plan" "$SBHOME/.claude-work" \
     "--agent ceo --settings $WS --permission-mode plan"
@@ -750,6 +752,17 @@ if [ "$rc" = 2 ] && [ ! -s "$rec" ] && grep -q 'neither personal nor work' "$TMP
     pass "ceo refuses an unknown account"
 else
     fail "ceo refuses an unknown account (rc=$rc)"
+fi
+
+mkdir -p "$SBHOME/Git/work/with space"
+: >"$rec"
+RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+    zsh -c "cd '$SBHOME/Git/work/with space' && source '$REPO/$ACCT' && ceo" >/dev/null 2>"$TMP/err"
+rc=$?
+if [ "$rc" = 2 ] && [ ! -s "$rec" ] && [ "$(wc -l <"$TMP/err" | tr -d ' ')" = 1 ] && grep -q '^\[X\] ceo: the folder path' "$TMP/err"; then
+    pass "ceo refuses a folder path holding a space"
+else
+    fail "ceo refuses a folder path holding a space (rc=$rc)"
 fi
 
 # literal deny entries and matcher, not rebuilt with the launcher's expression

@@ -5,17 +5,40 @@ with `ceo` from `~/Git/work` (work account) or `~/Git/personal` (personal
 account); it refuses inside a git work tree. The entrypoint is
 `claude/agents/ceo.md`.
 
-## Limits
+## Contract
 
-- No repository lease, no dispatch, no repository edit, no merge.
-- No decision record and no relay of an owner decision (see "Owner answers").
-- No post to Confluence, Jira, GitHub or any other system. The CEO prints a
-  draft and the owner posts it.
-- Every inbound message is wake-only, as for a director.
+The CEO may:
+
+- C1 Read: `Read`, `Glob`, `Grep`, minus the other account's directories.
+- C2 Report: `fleet-status [--json]`.
+- C3 Wake: `ceo-notice (--repo-slug <slug> | --all-live)`, content-free.
+- C4 Relay: `ceo-relay` one line of owner direction to one director of its
+  own account, only after the owner approved that exact line.
+- C5 Tracker reads: Jira, Confluence and Slack MCP read tools, loaded with
+  `ToolSearch`.
+- C6 Tracker posts: a Jira, Confluence or Slack MCP write, only after the
+  owner approved that exact call.
+- C7 Own items: `handoff.py list|load|save` against its account folder.
+- C8 Gather: `work-state.sh --repo <repository under its account folder>`,
+  and the `reconcile` and `weekly` skills.
+- C9 Ask: `AskUserQuestion`.
+
+The CEO never: claims a lease, dispatches, edits a repository, merges, posts
+to GitHub, writes under a state root other than through `ceo-relay`, records a
+decision, messages a session (`SendMessage`, `ListAgents`), or reads another
+account's directories. Every inbound message is wake-only.
+
+Owner direction reaches a director only as a relay record; the director makes
+it a decision with `take-relay`. Decisions are still recorded only by
+directors, under their owner lock.
+
+After an admitted tracker write that returned no result, the CEO reads the
+target with a tracker read tool before it asks the owner for a new go, and
+says what it found in that question.
 
 ## Verbs
 
-Both verbs live in `claude/hooks/herdr_orch_core.py`, read only `state_root()`
+The core verbs live in `claude/hooks/herdr_orch_core.py`, read only `state_root()`
 of the session's own environment, and take no flag that names a root, a
 repository path, a runtime or an account.
 
@@ -32,13 +55,81 @@ repository path, a runtime or an account.
   `--all-live` targets repositories whose lease is `live`. The notice is
   best-effort and carries no text; a rerun repairs a partial fan-out.
 
+- `ceo-relay --repo-slug <slug> [--task <id> | --ask <id>]`: reads one line
+  (1-500 characters) from stdin and sends it to one director as owner
+  direction. Exit 0 written, already pending or already taken; 1 refused;
+  3 not approved. It computes `relay_digest` (first 8 hex of SHA-256 over
+  slug, scope and text; scope is `task:<id>`, `ask:<id>` or `repo`), returns
+  the original relay when one with that digest exists, requires `--ask` to
+  name a live ask, and spends the owner-approved draft for the session. With
+  no approved draft it registers a pending draft, prints the approval
+  instructions and exits 3, writing nothing. With one it appends a record to
+  the director's `relays.jsonl` (`state-layout.md`) and sends the existing
+  content-free `ceo-notice` wake. The line never travels on the socket.
+  Relay identity is (repository, scope, text): the same line to the same
+  target is never relayed twice; a deliberate repeat uses different wording.
+
+## Relay
+
+1. The CEO shows the exact line to the owner with `AskUserQuestion` (text in
+   the question body; option `Post <what> (draft <hash>)`; option `Skip (skip
+   draft <hash>)`) after a first `ceo-relay` call registered the draft.
+2. After the owner approves, the CEO repeats the identical `ceo-relay` call.
+3. The director's next check-in lists `relay <id> scope=... text=...`. A relay
+   is pending until a `decisions.jsonl` record carries `relay: <id>`.
+4. The director runs `take-relay --repo-slug <slug> --session <id> --fence <n>
+   --id <relay-id>` (fenced, like `answer-ask`). It appends one owner
+   decision with `via: ceo` and `relay: <id>` (plus `ask: <id>` when the
+   relay's ask is still live, which closes it) and prints `decision: <id>`.
+   A second take prints `relay: <id> already taken`; an unknown id exits 2; a
+   stale fence prints `owner: stale-fence` and writes nothing.
+
+## Tracker posts
+
+`ceo_guard.py` treats a tool of a tracker MCP server (server segment contains
+`atlassian`, `jira`, `confluence` or `slack`) as a read when its tool segment
+starts with `get`, `search`, `list`, `fetch`, `lookup`, `read` or `find`
+(after one leading `slack_`), or is `atlassianuserinfo`, `authenticate` or
+`complete_authentication`. Any other tracker tool is a write and goes through
+the post gate, which reuses the `pr_post_guard.py` draft store:
+
+- The first call registers a pending draft keyed by session and a digest of
+  tool name and input, and is refused. The refusal prints the digest, the
+  shown text (one `key: value` line per input key) and the `AskUserQuestion`
+  shape.
+- The owner's answer approves or dismisses the draft (the guard's PostToolUse
+  hook). The identical retry spends the approval and is admitted once.
+- A write whose shown text exceeds 2000 characters is refused without a
+  draft; the CEO prints it for the owner to post.
+- A spent draft means "admitted once", not "posted". When a retry follows a
+  spent draft, the refusal warns that the draft already ran once; read the
+  target first.
+
 ## Guarantees
 
 - Core verbs cannot reach the other account's state root: no flag selects one.
-- `claude/hooks/ceo_guard.py`, installed by `ceo()` as a session PreToolUse
-  hook, admits only `Read`, `Glob`, `Grep` and the four exact Bash verb forms
-  and refuses every other tool, whatever the inherited allow rules or
-  permission mode.
+- `claude/hooks/ceo_guard.py`, installed by `ceo()` as PreToolUse,
+  PostToolUse (matcher `AskUserQuestion`) and UserPromptSubmit hooks with
+  `--folder "$PWD"`, decides every call by this table and refuses any tool
+  not in it, whatever the inherited allow rules or permission mode:
+
+  | Tool | Decision |
+  | --- | --- |
+  | `Read`, `Glob`, `Grep`, `ToolSearch` | admit |
+  | `AskUserQuestion` | admit unless it names an unregistered draft |
+  | `Skill` | admit only `reconcile` and `weekly` |
+  | tracker MCP read tool | admit |
+  | tracker MCP write tool | post gate (draft, owner approval, one spend) |
+  | any other MCP server | refuse |
+  | `Bash` | admit only seven exact forms: `fleet-status`, `ceo-notice`, `ceo-relay` (heredoc body), handoff `list`, `load`, `save` (heredoc brief) on the folder, and `work-state.sh --repo <path under the folder>` |
+
+  PostToolUse approves or skips a draft from the owner's answer;
+  UserPromptSubmit keeps the session map current.
+- `ceo()` starts with `--permission-mode auto` unless the caller passes a
+  mode; the guard decides on the call alone, so no mode admits a refused tool.
+- `ceo()` refuses (exit 2) a `$PWD` with a character outside
+  `[A-Za-z0-9._/-]`, since the folder is embedded in JSON and in the guard's
+  exact forms.
 - `ceo()` adds twelve session deny rules (`Agent`, `Monitor`, `Workflow`,
   `RemoteTrigger`, `CronCreate`, `Artifact`, `WebFetch`, `WebSearch`,
   `EnterWorktree`, `Edit`, `Write`, `NotebookEdit`).
@@ -55,10 +146,10 @@ repository path, a runtime or an account.
 
 ## Owner answers
 
-An owner decision for repository X exists only when X's director records it
-with `--source owner` after the owner answers in X's director session. When the
-owner answers the CEO about X, the CEO records nothing and passes no text. It
-names `director:<repo>` and the queued ask id and may send X a `ceo-notice`.
+An owner decision for repository X exists only when X's director records it:
+after the owner answers in X's director session, or by `take-relay` on a
+relay the owner approved in the CEO session (see "Relay"). The CEO records
+nothing itself.
 
 ## Director side
 
@@ -67,6 +158,6 @@ rule): it runs preflight and its normal check-in, nothing else.
 
 ## Later slices
 
-Captured owner-answer relay, guarded posting for the work CEO, a fleet panel
-mode, machinery-change notices, and cross-repository todo dependencies each
-get their own PRD.
+A fleet panel mode, machinery-change notices, a relay count in `fleet-status`,
+a CEO decision log, director-to-director coordination, and cross-repository
+todo dependencies each get their own PRD.

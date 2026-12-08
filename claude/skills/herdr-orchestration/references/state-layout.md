@@ -66,6 +66,7 @@ STATE_ROOT/
     decisions.jsonl                   # append-only owner decisions (see "decisions.jsonl" below); fenced verbs and `rollover --carry` write it
     away.json                         # away-mode flag (see "away.json and asks.jsonl" below); `away` writes it
     asks.jsonl                        # owner questions queued while away; `queue-ask` and `drop-ask` append
+    relays.jsonl                      # owner direction relayed by the CEO (see "relays.jsonl" below); `ceo-relay` appends
     rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
     tasks/
       <task_id>.json                  # durable task record
@@ -297,6 +298,18 @@ superseding `queue-ask`. `answer-ask` writes one `decisions.jsonl` record in
 `note-decision`'s shape plus `"ask": <ask id>`. A live ask has no drop and no
 decision (retired or not) naming it. Readers skip unparseable lines. The
 fleet panel's Queue tab lists live asks.
+
+### `relays.jsonl`
+
+Append-only, `v: 1`, written only by `ceo-relay` (the CEO session, after the
+owner approved the exact line) and read by `checkin` and `next`. One record
+per relay: `{"v": 1, "event": "relay", "id", "ts", "source": "owner",
+"via": "ceo", "task": <id|null>, "ask": <id|null>, "text": <one line of at
+most 500 characters>, "draft": <8 hex digest>, "session"}`. A relay is
+pending until a `decisions.jsonl` record carries `relay: <id>`; `take-relay`
+writes that record. Readers skip a torn tail, a line that does not parse and
+a record without a string `id` or a one-line `text`; a link or non-regular
+file reads as unreadable and check-in prints `unreadable-record relays.jsonl`.
 
 ### `config.json`
 
