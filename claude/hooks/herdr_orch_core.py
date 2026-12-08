@@ -4030,20 +4030,27 @@ def dev_flow_at(worktree, merge_base):
         return text.encode("utf-8"), text
 
 
-def dev_tier(worktree, base_ref, paths=None, designated=None) -> dict:
+def dev_tier(worktree, base_ref, paths=None, designated=None, base_sha=None) -> dict:
     """The development tier of a branch: `light` only when the dev-flow file at
     the merge base is valid and no changed path reaches a full-tier entry or a
-    co-review gate or CI path. Every failure is `full`. Refs resolve to commit
-    OIDs once, at entry."""
+    co-review blocking-class path. Every failure is `full`. Refs resolve to
+    commit OIDs once, at entry. A task's recorded `base_sha` replaces the merge
+    base with the director-written commit, because a worker can move the local
+    `origin/<branch>` ref; it must be an ancestor of HEAD."""
     head = _git(worktree, "rev-parse", "--verify", "HEAD^{commit}")
     base = (_git(worktree, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
             if isinstance(base_ref, str) and base_ref else None)
     mb = _git(worktree, "merge-base", base, head) if head and base else None
     result = {"tier": "full", "reasons": [], "head": head, "merge_base": mb}
+    if base_sha is not None:
+        anchored = (isinstance(base_sha, str) and SHA40_RE.fullmatch(base_sha) and head
+                    and _git_ancestor(worktree, base_sha, head) == "yes")
+        if not anchored:
+            return full_reason(result, "task base_sha is not an ancestor of HEAD")
+        mb = result["merge_base"] = base_sha
 
     def full(reason):
-        result["reasons"] = [reason]
-        return result
+        return full_reason(result, reason)
 
     if designated == "full":
         return full("task designated full")
@@ -4062,15 +4069,21 @@ def dev_tier(worktree, base_ref, paths=None, designated=None) -> dict:
         paths = [p for p in listed.splitlines() if p]
     if not paths:
         return full("the changed path list is empty")
-    gate = _co_review_module("change_class").path_class
+    change_class = _co_review_module("change_class")
+    gate, blocking = change_class.path_class, change_class.BLOCKING_CLASSES
     hits = [p for p in paths
             if any(p.startswith(e) if e.endswith("/") else p == e for e in obj["full_paths"])
-            or gate(p) in ("gate", "ci")]
+            or gate(p) in blocking]
     if hits:
         shown = hits[:5] + ([f"and {len(hits) - 5} more"] if len(hits) > 5 else [])
         result["reasons"] = [f"full-tier path: {p}" if i < 5 else p for i, p in enumerate(shown)]
         return result
     result["tier"] = "light"
+    return result
+
+
+def full_reason(result, reason) -> dict:
+    result["reasons"] = [reason]
     return result
 
 
@@ -4087,7 +4100,8 @@ def confirm_light_reason(task, head, worktree=None):
     live = _git(wt, "rev-parse", "HEAD") if isinstance(wt, str) and wt else None
     if live != head:
         return "the worktree head moved since the acceptance"
-    tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"))
+    tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"),
+                    base_sha=task.get("base_sha"))
     if tier["tier"] != "light":
         return "tier is now full: " + "; ".join(tier["reasons"])
     return None
@@ -4773,7 +4787,8 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
 
     review_due = bool(head and should_dispatch_review(task, head))
     accept_light = bool(review_due and dev_tier(
-        worktree, task.get("base_ref"), designated=task.get("dev_tier"))["tier"] == "light")
+        worktree, task.get("base_ref"), designated=task.get("dev_tier"),
+        base_sha=task.get("base_sha"))["tier"] == "light")
 
     facts = {
         "task_id": tid, "status": status, "ws": ws, "live": live,
@@ -5952,7 +5967,8 @@ def _accept_light(ns) -> int:
         _require(_git(wt, "--no-optional-locks", "status", "--porcelain") == "",
                  "worktree is dirty or unreadable")
         _require(_git_ancestor(wt, task.get("base_sha"), head) == "yes", "HEAD is not ahead of base_sha")
-        tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"))
+        tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"),
+                        base_sha=task.get("base_sha"))
         _require(tier["head"] == head, "HEAD moved during the tier check")
         if tier["tier"] != "light":
             print(json.dumps({"status": "promoted", "reasons": tier["reasons"]}, sort_keys=True))

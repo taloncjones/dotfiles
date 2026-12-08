@@ -16288,6 +16288,17 @@ r = tier(FLOW, {".claude/herdr-dev-flow.json": json.dumps(loose), "docs/a.md": "
 assert r["tier"] == "full", r
 wt = repo(); put(wt, {"docs/a.md": "a\n"}, "change")
 assert c.dev_tier(wt, "origin/nope")["tier"] == "full"
+# A worker that moves its local origin/main ref past a loosening commit is caught by base_sha.
+wt = repo(); base = git(wt, "rev-parse", "HEAD")
+put(wt, {".claude/herdr-dev-flow.json": json.dumps({"v": 1, "full_paths": ["other/"]})}, "loosen")
+git(wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+put(wt, {"guard.py": "x\n"}, "work")
+assert c.dev_tier(wt, "origin/main")["tier"] == "light", "ref-only anchor is spoofable"
+r = c.dev_tier(wt, "origin/main", base_sha=base)
+assert r["tier"] == "full" and r["merge_base"] == base, r
+assert c.dev_tier(wt, "origin/main", base_sha="f" * 40)["tier"] == "full"
+# Auth-named paths are blocking classes, not only co-review gate and CI paths.
+assert tier(FLOW, {"docs/token.md": "a\n"})["tier"] == "full"
 PY
 
 check "checkin: completed light task reports accept-light with a run line" <<PY
