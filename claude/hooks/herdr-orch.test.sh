@@ -3176,7 +3176,7 @@ def make_repo(path):
 def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
-def build(repo, tid="td-merge", launch="ship-a1"):
+def build(repo, tid="td-merge", launch="ship-a-0123456789ab"):
     head = git(repo, "rev-parse", "HEAD"); tree = git(repo, "rev-parse", "HEAD^{tree}")
     base = head  # a real object, contained in head
     origin = sb / f"origin-{repo.name}.git"
@@ -3314,7 +3314,7 @@ finally:
 expect("gate", file_edit=lambda: (ld / "claude.txt").write_text("tampered\n"))
 # The report's owner override must equal the decision id in the ship brief.
 DEC, OTHER = "5940b9805e78", "111111111111"
-workers = lambda t: t.update(workers=[{"agent": "ship-a", "phase": "ship", "launch_id": "ship-a1"}])
+workers = lambda t: t.update(workers=[{"agent": "ship-a-0123456789ab", "phase": "ship", "launch_id": "ship-a-0123456789ab"}])
 brief_file = rd / "tasks" / f"{tid}.ship-a.brief.md"
 saved_expected = (ld / "expected.json").read_bytes()
 def claim(decision):
@@ -3340,7 +3340,7 @@ expect("override", task_edit=workers)
 claim(DEC)
 brief_file.write_text(f"Ship brief.\nherdr-ship-owner-override: {DEC}\n")
 (rd / "tasks" / f"{tid}.json").write_text(json.dumps(dict(task, workers=[
-    {"agent": "ship-a", "phase": "ship", "launch_id": "ship-a1"}])))
+    {"agent": "ship-a-0123456789ab", "phase": "ship", "launch_id": "ship-a-0123456789ab"}])))
 rc, out = run(personal, slug, tid, pr, rp)
 assert rc == 0 and out["ready"] is True, out
 (rd / "tasks" / f"{tid}.json").write_text(json.dumps(task))
@@ -16161,6 +16161,41 @@ assert c.label_target(dict(task, workspace_closed=dict(closed, workspace_id="w2"
 out = c.apply_workspace_label(dict(task, workspace_closed=closed), "label",
                               herdr_cli="/nonexistent/herdr")
 assert out["status"] == "unsupported" and out["reason"] == "workspace-closed", out
+PY
+
+check "merge-ready: the override check reads the brief the pinned launch was rendered under" <<PY
+$LOAD
+import tempfile
+from pathlib import Path
+rd = Path(tempfile.mkdtemp()); (rd / "tasks").mkdir()
+launch = "ship-rm-substitution-gaps-3f1756929604"
+task = {"workers": [{"agent": "ship-rm-substitutio-3f1756929604", "phase": "ship", "launch_id": launch}]}
+(rd / "tasks" / "T.ship-rm-substitution-gaps.brief.md").write_text(
+    "Brief.\nherdr-ship-owner-override: dc29dc81e77d\n")
+same = {"owner_override": {"decision": "dc29dc81e77d"}}
+assert c._override_brief_mismatch(rd, task, "T", launch, same) is None
+other = {"owner_override": {"decision": "111111111111"}}
+assert "dc29dc81e77d" in c._override_brief_mismatch(rd, task, "T", launch, other)
+assert c._override_brief_mismatch(rd, task, "T", launch, {}) is not None
+PY
+
+check "render-brief: a second ship launch gets its own brief file" <<PY
+$LOAD
+task = {"workers": [{"agent": "ship-x-0123456789ab", "phase": "ship",
+                     "launch_id": "ship-x-0123456789ab"}, {"agent": "ship-x"}]}
+names = c._record_agent_names(task, "t")
+assert "ship-x" in names, names
+assert c.agent_name("ship", "x", names) == "ship-x-2"
+assert c._record_agent_names({"workers": [{"launch_id": 5}, {"launch_id": "bad"}, "x"]}, "t") == {None}
+PY
+
+check "launch_brief_agent and brief_path: parse and path cases" <<PY
+$LOAD
+assert c.launch_brief_agent("ship-a-0123456789ab") == "ship-a"
+assert c.launch_brief_agent("ship-a-0123456789ab-0123456789ab") == "ship-a-0123456789ab"
+for bad in (None, 5, "", "ship-a", "ship-a-0123456789AB", "-0123456789ab", "../x-0123456789ab", "A-0123456789ab"):
+    assert c.launch_brief_agent(bad) is None, bad
+assert str(c.brief_path("/rd", "T", "ship-a")) == "/rd/tasks/T.ship-a.brief.md"
 PY
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
