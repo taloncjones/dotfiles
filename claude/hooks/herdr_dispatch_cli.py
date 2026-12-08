@@ -508,7 +508,7 @@ def _dispatch_parser() -> argparse.ArgumentParser:
         sub.add_argument("--fence", required=True, type=int)
         sub.add_argument("--runtime", default="claude", choices=("claude", "codex"))
         sub.add_argument("--personal", action="store_true")
-    for verb in ("accept-review", "advance"):
+    for verb in ("accept-review", "accept-light", "advance"):
         sub = commands.add_parser(verb)
         for flag in ("repo-slug", "repo-path", "task-id", "session"):
             sub.add_argument(f"--{flag}", required=True)
@@ -607,12 +607,14 @@ def main(argv: list[str] | None = None) -> int:
                 output = herdr_dispatch.close_idle(workspace_id=args.workspace_id, **kwargs)
             else:
                 output = herdr_dispatch.reopen(**kwargs)
-        elif args.command in ("accept-review", "advance"):
+        elif args.command in ("accept-review", "accept-light", "advance"):
             kwargs = dict(repo_slug=args.repo_slug, repo_path=args.repo_path,
                           runtime=args.runtime, task_id=args.task_id, session=args.session,
                           fence=args.fence, personal=args.personal)
             if args.command == "advance":
                 output = herdr_dispatch.advance(focus_file=args.focus_file, **kwargs)
+            elif args.command == "accept-light":
+                output = herdr_dispatch.accept_light(**kwargs)
             else:
                 output = herdr_dispatch.accept_review(**kwargs)
         elif args.command == "dispatch-gate":
@@ -634,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(output, sort_keys=True))
         unsettled = any(row.get("status") != "settled" for row in output.get("settle", []))
         return (3 if unsettled or output.get("status") in
-                ("blocked", "unsupported", "not-settled", "busy",
+                ("blocked", "unsupported", "not-settled", "busy", "promoted",
                  "occupant-unverified", "exit-incomplete", "incomplete", "kept") else 0)
     except (
         herdr_dispatch.DispatchError,

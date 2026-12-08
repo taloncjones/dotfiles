@@ -14496,7 +14496,8 @@ BASE = {
     "opt-in-granted": "1bfeefb45bab429c13ec7373dda0d299eb399d0d1215ed0a3c9409997d5fb4fb",
     "opt-in-withheld": "ee34badbb06428632e063e8ceeaf0d026110e2f9e3d298fcd61aee30b371c25c",
     "ground-rules": "17071141914deda7c7d88009055228ff0388b3811470af8d8d7afb9c4e9d467d",
-    "close-implement": "739e2db53b5da6b402fad69c3ef0bf224d1a85667593186826943f02e2bbab9f",
+    # Re-pinned for the <full-suite-step> token on step 1 (review-tiers change).
+    "close-implement": "5bc8ac092b5ae3d37d89952e756b03a9f3b6c4de1cd8cfefffd79d35132b306f",
     "intro-plan": "eecb08256a316d7d2b5dcbb28485ac3363b415f76d4d60350b1dc237a6c58d13",
     "plan-produce": "14dfdc0febe641e87cd5be73b28690acd594ff688454a612b045600342d4b17c",
     "close-plan": "4db599de1683883f650f88ec2d6061effc113b68515eccf5fad0f0c209b68a70",
@@ -15248,9 +15249,9 @@ files = {f for f in os.listdir(d + "/references") if f.endswith(".md")}
 assert named == files, ("named but missing", sorted(named - files), "present but unnamed", sorted(files - named))
 PY
 
-check "docs: SKILL.md stays at or under 68500 bytes" <<'SH'
+check "docs: SKILL.md stays at or under 69300 bytes" <<'SH'
 n=$(wc -c < claude/skills/herdr-orchestration/SKILL.md)
-[ "$n" -le 68500 ]
+[ "$n" -le 69300 ]
 SH
 
 check "docs: lost gates re-run without asking, at most 2 per gate per head" <<'PY'
@@ -15345,7 +15346,7 @@ section = auto[auto.index("## Doc-rule actions"):auto.index("## Asks that stay")
 for text in ("turn summary", "decision note", "before"):
     assert text in section, text
 skill = rd("SKILL.md")
-assert len(skill.encode("utf-8")) <= 68500 and "Contract re-pin" in skill
+assert len(skill.encode("utf-8")) <= 69300 and "Contract re-pin" in skill
 PY
 
 check "docs: owner-authority rules accept only owner-source decisions" <<'PY'
@@ -16161,6 +16162,334 @@ assert c.label_target(dict(task, workspace_closed=dict(closed, workspace_id="w2"
 out = c.apply_workspace_label(dict(task, workspace_closed=closed), "label",
                               herdr_cli="/nonexistent/herdr")
 assert out["status"] == "unsupported" and out["reason"] == "workspace-closed", out
+PY
+
+# ---- light dev tier -------------------------------------------------------
+LIGHT='import subprocess, hashlib
+GENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+FLOW = {"v": 1, "full_paths": ["guard.py", "hooks/", ".claude/herdr-dev-flow.json"],
+        "full_suite": "true"}
+def git(cwd, *a, check=True):
+    return subprocess.run(["git", "-C", cwd, *a], check=check, env=GENV,
+                          capture_output=True, text=True).stdout.strip()
+def put(cwd, files, msg):
+    for rel, text in files.items():
+        p = os.path.join(cwd, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").write(text)
+        git(cwd, "add", "-f", rel)
+    git(cwd, "commit", "-q", "-m", msg)
+def repo(flow=FLOW):
+    tmp = tempfile.mkdtemp(); origin = tmp + "/origin.git"; wt = tmp + "/wt"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, env=GENV)
+    subprocess.run(["git", "clone", "-q", origin, wt], check=True, env=GENV, capture_output=True)
+    git(wt, "checkout", "-q", "-b", "main")
+    files = {"README.md": "x\n"}
+    if flow is not None:
+        files[".claude/herdr-dev-flow.json"] = flow if isinstance(flow, str) else json.dumps(flow)
+    put(wt, files, "base")
+    git(wt, "push", "-q", "-u", "origin", "main")
+    git(wt, "checkout", "-q", "-b", "feat")
+    return wt
+def use(fx):
+    os.environ["CLAUDE_CONFIG_DIR"] = fx["cfg"]
+    os.environ["HERDR_COORDINATION_ROOT"] = fx["coord"]
+def cli(fx, verb, *a):
+    use(fx)
+    return subprocess.run(["python3", "claude/hooks/herdr_legacy_fixture.py", verb,
+                           "--repo-slug", "slug-x", *a], env=dict(os.environ),
+                          capture_output=True, text=True)
+def build(files, flow=FLOW, designated=None):
+    cfg = tempfile.mkdtemp(); coord = tempfile.mkdtemp()
+    os.environ["CLAUDE_CONFIG_DIR"] = cfg; os.environ["HERDR_COORDINATION_ROOT"] = coord
+    os.makedirs(str(c.state_root()), exist_ok=True)
+    wt = repo(flow); base = git(wt, "rev-parse", "HEAD"); put(wt, files, "work")
+    impl = {"phase": "implement", "workspace_id": "w2", "runtime": "claude",
+            "launch_id": "I1", "pane_id": "pane0", "source_head_sha": base}
+    task = {"v": 1, "task_id": "PROJ-1", "status": "completed", "base_sha": base,
+            "base_ref": "origin/main", "worktree": wt, "workers": [impl]}
+    if designated:
+        task["dev_tier"] = designated
+    fx = {"cfg": cfg, "coord": coord, "wt": wt, "base": base, "rd": str(c.repo_dir("slug-x")), "task": task}
+    fx["fence"] = cli(fx, "claim-owner", "--session", "S", "--host", "h", "--pid", "1").stdout.strip()
+    r = write(fx, task)
+    assert r.returncode == 0, r.stderr
+    return fx
+def write(fx, rec):
+    return cli(fx, "write-task", "--task-id", "PROJ-1", "--session", "S", "--fence", fx["fence"],
+               "--json", json.dumps(rec))
+def task_text(fx):
+    return open(fx["rd"] + "/tasks/PROJ-1.json").read()
+def task_of(fx):
+    return json.loads(task_text(fx))
+def facts(fx):
+    use(fx)
+    poll = {"live": {"w2": "idle"}, "known": {"w2"}, "worktrees": {}}
+    return c.checkin_facts(fx["rd"], task_of(fx), poll, c.state_root().parent)
+def accept(fx, fence=None):
+    return cli(fx, "accept-light", "--task-id", "PROJ-1", "--session", "S",
+               "--fence", fence or fx["fence"])
+def confirm(fx, head):
+    return cli(fx, "confirm-light", "--task-id", "PROJ-1", "--head-sha", head)
+'
+
+check "dev-tier: light diff, full file and directory hits, gate and ci classes" <<PY
+$LOAD
+$LIGHT
+def tier(files, **kw):
+    wt = repo(); put(wt, files, "change")
+    return c.dev_tier(wt, "origin/main", **kw)
+r = tier({"docs/a.md": "a\n"})
+assert r["tier"] == "light" and r["reasons"] == [], r
+assert r["head"] and re.fullmatch("[0-9a-f]{40}", r["head"]) and re.fullmatch("[0-9a-f]{40}", r["merge_base"]), r
+for files in ({"guard.py": "x\n"}, {"hooks/a.py": "x\n"},
+              {"claude/skills/co-review/SKILL.md": "x\n"}, {".github/workflows/t.yml": "x\n"}):
+    r = tier(files)
+    assert r["tier"] == "full" and list(files)[0] in r["reasons"][0], (files, r)
+assert tier({"guardxpy": "x\n", "hooksx/a.py": "x\n"})["tier"] == "light"
+many = tier({"hooks/f%d.py" % i: "x\n" for i in range(7)})
+assert many["tier"] == "full" and len(many["reasons"]) == 6 and many["reasons"][-1] == "and 2 more", many
+assert tier({"docs/a.md": "a\n"}, paths=["guard.py"])["tier"] == "full"
+assert tier({"guard.py": "x\n"}, paths=["docs/a.md"])["tier"] == "light"
+assert tier({"docs/a.md": "a\n"}, designated="full")["tier"] == "full"
+# The decision is bound to the OIDs captured at entry: a later commit does not rewrite it.
+wt = repo(); put(wt, {"docs/a.md": "a\n"}, "change")
+first = c.dev_tier(wt, "origin/main")
+put(wt, {"guard.py": "x\n"}, "later")
+assert first["tier"] == "light" and first["head"] != git(wt, "rev-parse", "HEAD"), first
+assert c.dev_tier(wt, "origin/main")["tier"] == "full"
+cp = subprocess.run(["python3", "claude/hooks/herdr_orch_core.py", "dev-tier", "--worktree", wt,
+                     "--base-ref", "origin/main", "--path", "docs/z.md"], capture_output=True, text=True)
+assert cp.returncode == 0 and json.loads(cp.stdout)["tier"] == "light", cp
+PY
+
+check "dev-tier: file read at the merge base, absent or invalid file is full" <<PY
+$LOAD
+$LIGHT
+def tier(flow, files):
+    wt = repo(flow); put(wt, files, "change")
+    return c.dev_tier(wt, "origin/main")
+assert tier(None, {"docs/a.md": "a\n"})["tier"] == "full"
+bad = ({"v": 1, "full_paths": ["../x"]}, {"v": 1, "full_paths": []}, {"v": 2, "full_paths": ["a"]},
+       {"v": 1, "full_paths": ["a b"]}, {"v": 1, "full_paths": ["a/*"]}, {"v": 1, "full_paths": ["/a"]},
+       {"v": 1, "full_paths": ["a//b"]}, {"v": 1, "full_paths": ["a"], "extra": 1},
+       {"v": 1, "full_paths": ["a"], "full_suite": "a\nb"}, {"v": True, "full_paths": ["a"]})
+for flow in bad + ("not json",):
+    r = tier(flow, {"docs/a.md": "a\n"})
+    assert r["tier"] == "full" and "invalid" in r["reasons"][0], (flow, r)
+    if not isinstance(flow, str):
+        assert c.dev_flow_error(flow), flow
+assert c.dev_flow_error(FLOW) is None and c.dev_flow_error({"v": 1, "full_paths": ["a/"]}) is None
+# A branch that loosens its own list is judged against the list at its merge base.
+loose = dict(FLOW, full_paths=["hooks/"])
+r = tier(FLOW, {".claude/herdr-dev-flow.json": json.dumps(loose), "docs/a.md": "a\n"})
+assert r["tier"] == "full", r
+wt = repo(); put(wt, {"docs/a.md": "a\n"}, "change")
+assert c.dev_tier(wt, "origin/nope")["tier"] == "full"
+PY
+
+check "checkin: completed light task reports accept-light with a run line" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+f = facts(fx)
+assert f["action"] == "accept-light" and f["accept_light"] is True and f["dispatch_review"] is False, f
+ctx = {"runtime": "claude", "personal": False, "session": "S", "fence": fx["fence"],
+       "repo_slug": "slug-x", "repo_path": fx["wt"]}
+line = c.next_line(task_of(fx), f, ctx)
+assert line.startswith("  next: run ") and "herdr_dispatch.py" in line and " accept-light " in line, line
+PY
+
+check "checkin: completed task with a full path or dev_tier full reports dispatch-review" <<PY
+$LOAD
+$LIGHT
+f = facts(build({"guard.py": "x\n"}))
+assert f["action"] == "dispatch-review" and f["accept_light"] is False, f
+f = facts(build({"docs/a.md": "a\n"}, designated="full"))
+assert f["action"] == "dispatch-review" and f["accept_light"] is False, f
+f = facts(build({"docs/a.md": "a\n"}, flow=None))
+assert f["action"] == "dispatch-review", f
+PY
+
+check "write-task: dev_tier full is sticky and light_accept is single-writer" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+t = task_of(fx)
+assert write(fx, dict(t, dev_tier="light")).returncode == 2
+assert write(fx, dict(t, dev_tier=None)).returncode == 2
+assert write(fx, dict(t, dev_tier="full")).returncode == 0 and task_of(fx)["dev_tier"] == "full"
+assert write(fx, t).returncode == 0 and task_of(fx)["dev_tier"] == "full", "inherited when omitted"
+assert write(fx, dict(t, dev_tier="light")).returncode == 2
+assert write(fx, dict(t, dev_tier=None)).returncode == 2
+fx = build({"docs/a.md": "a\n"})
+assert accept(fx).returncode == 0
+t = task_of(fx); mark = t["light_accept"]
+assert write(fx, dict(t, light_accept=dict(mark, ts="u"))).returncode == 2
+no_mark = {k: v for k, v in t.items() if k != "light_accept"}
+assert write(fx, no_mark).returncode == 0 and task_of(fx)["light_accept"] == mark, "inherited when omitted"
+r = write(fx, dict(t, dev_tier="full"))
+assert r.returncode == 2 and "reset to completed" in r.stderr, r.stderr
+assert write(fx, no_mark | {"dev_tier": "full"}).returncode == 2, "retained marker with a full designation"
+reset = dict(no_mark, status="completed", review_head_sha=None, dev_tier="full")
+assert write(fx, reset).returncode == 0
+t = task_of(fx)
+assert t["dev_tier"] == "full" and "light_accept" not in t and t["review_head_sha"] is None, t
+PY
+
+check "accept-light: records reviewed with light_accept, refuses promoted, dirty or not completed" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+head = git(fx["wt"], "rev-parse", "HEAD")
+before = task_text(fx)
+r = accept(fx, fence="999")
+assert r.returncode == 1 and task_text(fx) == before, (r.returncode, r.stderr)
+def refused(edit, needle):
+    rec = dict(json.loads(before), **edit)
+    open(fx["rd"] + "/tasks/PROJ-1.json", "w").write(json.dumps(rec))
+    snap = task_text(fx)
+    r = accept(fx)
+    assert r.returncode == 2 and needle in r.stderr and task_text(fx) == snap, (edit, r.returncode, r.stderr)
+refused({"status": "in-progress"}, "not completed")
+refused({"review_head_sha": "a" * 40}, "review pin")
+refused({"base_sha": head}, "not ahead")
+open(fx["rd"] + "/tasks/PROJ-1.json", "w").write(before)
+open(fx["wt"] + "/dirty.txt", "w").write("x\n")
+r = accept(fx)
+assert r.returncode == 2 and "dirty" in r.stderr and task_text(fx) == before, (r.returncode, r.stderr)
+os.remove(fx["wt"] + "/dirty.txt")
+# promoted: a full path in the diff, then a full designation; nothing is written
+for other in (build({"guard.py": "x\n"}), build({"docs/a.md": "a\n"}, designated="full")):
+    snap = task_text(other)
+    r = accept(other)
+    out = json.loads(r.stdout)
+    assert r.returncode == 3 and out["status"] == "promoted" and out["reasons"], (r.returncode, r.stdout)
+    assert task_text(other) == snap
+r = accept(fx)
+assert r.returncode == 0, (r.returncode, r.stderr)
+t = task_of(fx)
+mark = t["light_accept"]
+flow_bytes = subprocess.run(["git", "-C", fx["wt"], "show", fx["base"] + ":.claude/herdr-dev-flow.json"],
+                            capture_output=True, check=True).stdout
+assert t["status"] == "reviewed" and t["review_head_sha"] == head, t
+assert mark["head"] == head and mark["merge_base"] == fx["base"] and mark["ts"], mark
+assert mark["dev_flow_sha256"] == hashlib.sha256(flow_bytes).hexdigest(), mark
+assert t["note"] == "light tier accepted at %s: no task review; co-review and CI gate the merge" % head[:7], t["note"]
+assert not os.path.exists(fx["rd"] + "/tasks/PROJ-1.review.json")
+PY
+
+check "confirm-light: passes at the pin, fails after a head move or promotion" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+head = git(fx["wt"], "rev-parse", "HEAD")
+r = confirm(fx, head)
+assert r.returncode == 1 and "no light acceptance" in r.stderr, r.stderr
+assert accept(fx).returncode == 0
+assert confirm(fx, head).returncode == 0
+assert confirm(fx, "b" * 40).returncode == 1
+t = task_of(fx)
+open(fx["rd"] + "/tasks/PROJ-1.json", "w").write(json.dumps(dict(t, dev_tier="full")))
+r = confirm(fx, head)
+assert r.returncode == 1 and "tier is now full" in r.stderr, r.stderr
+open(fx["rd"] + "/tasks/PROJ-1.json", "w").write(json.dumps(t))
+assert confirm(fx, head).returncode == 0
+put(fx["wt"], {"docs/b.md": "b\n"}, "more")
+r = confirm(fx, head)
+assert r.returncode == 1 and "pin" in r.stderr or "moved" in r.stderr, r.stderr
+assert facts(fx)["action"] == "stale-review-reset", facts(fx)["action"]
+PY
+
+check "settle: implement row exits as light-accepted" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+head = git(fx["wt"], "rev-parse", "HEAD")
+def settled(task, h):
+    use(fx)
+    return c.row_settlement(task, 0, done=None, review=None, head=h, payload_root=c.state_root().parent)
+assert settled(task_of(fx), head) is None
+assert accept(fx).returncode == 0
+t = task_of(fx)
+assert settled(t, head) == "light-accepted", settled(t, head)
+assert settled(t, "c" * 40) is None
+assert settled({k: v for k, v in t.items() if k != "light_accept"}, head) is None
+PY
+
+check "render-brief: close step carries full_suite from the merge base" <<'PY'
+import os
+exec(open(os.environ["BRIEF_FIXTURE"]).read())
+STEP = "Before each commit, run"
+def set_flow(text):
+    p = os.path.join(repo, ".claude", "herdr-dev-flow.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").write(text)
+    git(repo, "add", "-f", ".claude/herdr-dev-flow.json"); git(repo, "commit", "-q", "-m", "flow")
+    git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))
+put(dict(record, status="completed", review_head_sha=None))
+out, brief = rendered("--phase", "implement")
+assert STEP not in brief, "a repo without the file renders no step"
+set_flow(json.dumps({"v": 1, "full_paths": ["a/"], "full_suite": "bash bin/dotfiles-tests"}))
+out, brief = rendered("--phase", "implement")
+assert STEP + " `bash bin/dotfiles-tests`; commit and emit `completed` only when it exits 0." in brief, brief
+assert brief.index(STEP) < brief.index("verify-contract")
+set_flow(json.dumps({"v": 1, "full_paths": ["a/"]}))
+out, brief = rendered("--phase", "implement")
+assert STEP not in brief and "<full-suite-step>" not in brief
+set_flow("not json")
+before = sorted(os.listdir(os.path.join(rd, "tasks")))
+p = render("--phase", "implement")
+assert p.returncode == 2 and p.stderr.count("[X]") == 1 and "herdr-dev-flow.json" in p.stderr, (p.returncode, p.stderr)
+assert sorted(os.listdir(os.path.join(rd, "tasks"))) == before
+PY
+
+check "checkin: light repair after ship CHANGES returns to accept-light, full repair to dispatch-review" <<PY
+$LOAD
+$LIGHT
+def repaired(files, repair_files):
+    fx = build(files)
+    t = task_of(fx)
+    if facts(fx)["action"] == "accept-light":
+        assert accept(fx).returncode == 0
+    else:
+        pin = git(fx["wt"], "rev-parse", "HEAD")
+        assert write(fx, dict(t, status="reviewed", review_head_sha=pin)).returncode == 0
+    t = task_of(fx)
+    assert write(fx, dict(t, status="changes-requested")).returncode == 0
+    put(fx["wt"], repair_files, "repair")
+    assert facts(fx)["action"] == "stale-review-reset", facts(fx)["action"]
+    t = task_of(fx)
+    assert write(fx, dict(t, status="completed", review_head_sha=None)).returncode == 0
+    assert "light_accept" not in task_of(fx)
+    return facts(fx)
+f = repaired({"docs/a.md": "a\n"}, {"docs/b.md": "b\n"})
+assert f["action"] == "accept-light", f
+f = repaired({"docs/a.md": "a\n"}, {"guard.py": "x\n"})
+assert f["action"] == "dispatch-review", f
+f = repaired({"guard.py": "x\n"}, {"docs/b.md": "b\n"})
+assert f["action"] == "dispatch-review", f
+PY
+
+check "reset-task: refuses light_accept and carries dev_tier full" <<PY
+$LOAD
+$LIGHT
+fx = build({"docs/a.md": "a\n"})
+def reset(rec):
+    return cli(fx, "reset-task", "--task-id", "PROJ-1", "--new-task-id", rec["task_id"], "--session", "S",
+               "--fence", fx["fence"], "--json", json.dumps(rec))
+r = reset({"task_id": "PROJ-2", "light_accept": {"head": "a" * 40}})
+assert r.returncode == 2 and "light_accept is written only by accept-light" in r.stderr, r.stderr
+r = reset({"task_id": "PROJ-2", "dev_tier": "light"})
+assert r.returncode == 2 and "dev_tier" in r.stderr, r.stderr
+assert reset({"task_id": "PROJ-2"}).returncode == 0
+assert "dev_tier" not in json.load(open(fx["rd"] + "/tasks/PROJ-2.json"))
+assert write(fx, dict(task_of(fx), dev_tier="full")).returncode == 0
+assert reset({"task_id": "PROJ-3"}).returncode == 0
+assert json.load(open(fx["rd"] + "/tasks/PROJ-3.json"))["dev_tier"] == "full"
+assert reset({"task_id": "PROJ-4", "dev_tier": "full"}).returncode == 0
 PY
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

@@ -147,7 +147,7 @@ Workflow opt-in: withheld for this task
 ```brief:close-implement
 ## Close
 When you finish, pause, or fail this phase:
-1. Commit intended public code only. Keep private plans, the verification contract, and state untracked.
+1. Commit intended public code only. Keep private plans, the verification contract, and state untracked.<full-suite-step>
 2. Run
    `<core-command> verify-contract <core-context> --repo-slug <repo_slug> --task-id <task_id> --worktree <worktree_path>`.
    You may use `--outcome completed` in the next step ONLY if it exits 0, or

@@ -537,6 +537,13 @@ failed launch leaves nothing to reset. Exit 3 names the step left
 Helper sessions a reviewer spawns, and which of them may emit: read
 `references/review-dispatch-details.md` before trusting any review-pane state.
 
+**Dev tiers.** `.claude/herdr-dev-flow.json` lists the full-tier paths; a repo
+without it is all full tier. When the check-in reports `accept-light` instead
+of `dispatch-review`, run the `python3 "$DISPATCH" accept-light` line `next`
+prints: it records `reviewed` with `light_accept` and no task review (exit 3
+`promoted`: a task review is due). A repair re-enters the choice at its next
+completion. Details: `references/review-dispatch-details.md` ("Light dev tier").
+
 1. Do not resume the implementer while review is pending. A `worktree open`
    here: `references/review-dispatch-details.md`.
 2. A `--provisional` route stays unknown evidence: block any result whose
@@ -626,6 +633,8 @@ tell the human before any phase advance; acceptance itself is unchanged
 
 ## 6. Surface task-local readiness -- only on `reviewed`
 
+A task with `light_accept` is ready when `status: reviewed` AND `python3 "$CORE" confirm-light --repo-slug <slug> --task-id <task_id> --head-sha <sha>` exits 0. Otherwise:
+
 A task has a completed task-local review only when `status: reviewed` AND
 `python3 "$CORE" confirm-review --repo-slug <slug> --task-id <task_id> --workspace <review_ws> --head-sha <sha>`
 exits 0 (`<sha>` is live HEAD via `git rev-parse HEAD`). That verb reads
@@ -667,7 +676,8 @@ director asks once before merging. Take `<owner/repo>` from
 `git -C <worktree> remote get-url origin`; `gh` takes no `-C`, so pass
 `--repo <owner/repo>`. When `ship.push` or `ship.pr` is false, report the
 branch as reviewed, park the task, and run none of the steps below.
-Otherwise, after `confirm-review` passes:
+Otherwise, after `confirm-review` passes (`confirm-light` for a task with
+`light_accept`):
 
 1. Push: `git -C <worktree> push -u origin <branch>:<branch>` (explicit
    refspec, never a bare push).
@@ -872,7 +882,8 @@ too.
 | in-progress/blocked                          | Stop hint + no done.json + no commits                                                                                                                                                                  | `paused`                                       | in-progress             | no        |
 | in-progress/blocked                          | Stop hint + `outcome: failed` or errored, no usable branch                                                                                                                                             | `failed`                                       | failed                  | yes       |
 | in-progress/blocked/completed                | workspace+worktree gone, no completion                                                                                                                                                                 | `abandoned`                                    | abandoned               | yes       |
-| completed                                    | human/orch dispatch (guard: not already dispatched for this `review_head_sha`)                                                                                                                         | `review-dispatched`                            | review-dispatched       | no        |
+| completed                                    | `accept-light` exit 0 (light dev tier at live HEAD; writes `light_accept`, no review record)                                                                                                           | `light-accepted`                               | reviewed                | no        |
+| completed                                    | full dev tier at live HEAD, by a full-tier path or `dev_tier: "full"` (guard: not already dispatched for this `review_head_sha`)                                                                       | `review-dispatched`                            | review-dispatched       | no        |
 | review-dispatched                            | exact review evidence at dispatched/live HEAD: `outcome: changes-requested`, blockers, or incomplete evidence (including a sized-review-deadline stop, then the section 5 step 6 re-dispatch question) | `changes-requested`                            | changes-requested       | no        |
 | review-dispatched                            | complete exact review evidence at dispatched/live HEAD: `outcome: approved` and zero blocking findings                                                                                                 | `reviewed`                                     | reviewed                | no        |
 | reviewed                                     | approval valid at `review_head_sha`; HEAD past it only by clean main merges (`carry-review` exit 0)                                                                                                    | (carry: re-pin at HEAD, set `review_carry`)    | reviewed                | no        |

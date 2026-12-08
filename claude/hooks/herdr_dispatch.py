@@ -2557,6 +2557,52 @@ def accept_review(*, repo_slug, repo_path, runtime, task_id, session, fence,
             "dirty": "no" if porcelain == "" else "yes", "lessons": lessons, "settle": results}
 
 
+def accept_light(*, repo_slug, repo_path, runtime, task_id, session, fence,
+                 personal=False, herdr_cli="herdr", env=None):
+    """Record a completed light-tier task as reviewed (no task review) and settle
+    its implementer; a task whose diff reaches a full-tier path is reported
+    promoted and left for dispatch-review."""
+    if not core.valid_task_id(task_id):
+        raise DispatchError("invalid task identity")
+    child_env, _repository, _scope, rd = _repo_context(
+        repo_slug, repo_path, runtime, personal, env, "accept-light")
+    ctx = {"repo_slug": repo_slug, "repo_path": str(repo_path), "runtime": runtime,
+           "personal": personal, "env": child_env}
+    fenced = ("--session", session, "--fence", str(fence))
+    task = _read_task(rd / "tasks" / f"{task_id}.json", task_id)
+    worktree = task.get("worktree") or ""
+    head = core._git(worktree, "rev-parse", "HEAD")
+    if not head:
+        raise DispatchError("cannot read the task worktree HEAD")
+    if core.confirm_light_reason(task, head) is not None:
+        process = _core_run("accept-light", "--task-id", task_id, *fenced, ctx=ctx)
+        if process.returncode == 3:
+            try:
+                reasons = json.loads(process.stdout).get("reasons", [])
+            except ValueError:
+                reasons = []
+            return {"status": "promoted", "task_id": task_id, "head": head,
+                    "reasons": reasons, "settle": []}
+        if process.returncode != 0:
+            reason = (process.stderr.strip() or process.stdout.strip() or "no reason given").splitlines()[0]
+            raise DispatchError(f"accept-light refused: {reason[:200]}")
+        _core_step("present-task", "--task-id", task_id, "--apply", *fenced, ctx=ctx)
+    results = []
+    impl_row = _last_row(task, "implement")
+    if impl_row is not None:
+        try:
+            status = settle(repo_slug=repo_slug, task_id=task_id, session=session, fence=fence,
+                            workspace_id=impl_row.get("workspace_id"),
+                            launch_id=impl_row.get("launch_id"), cwd=worktree, runtime=runtime,
+                            herdr_cli=herdr_cli, env=child_env, personal=personal).get("status")
+        except DispatchError as exc:
+            status = f"error: {exc}"[:200]
+        results.append({"launch_id": impl_row.get("launch_id"), "status": status})
+    porcelain = core._git(worktree, "--no-optional-locks", "status", "--porcelain")
+    return {"status": "light-accepted", "task_id": task_id, "head": head,
+            "dirty": "no" if porcelain == "" else "yes", "settle": results}
+
+
 CONTRACT_NOT_IGNORED = ("contract is not ignored: run update to link ~/.gitignore_global, "
                         "or add claude/contracts/ to the repository's ignore rules")
 
@@ -2857,6 +2903,11 @@ def _dispatch_ship_gate(*, ctx, rd, task, head, repo_slug, task_id, session, fen
         raise DispatchError("the ship gate runs on the claude runtime")
     if task.get("status") != "reviewed" or task.get("review_head_sha") != head:
         raise DispatchError("ship needs a reviewed task whose review_head_sha is live HEAD")
+    if task.get("light_accept") is not None:
+        reason = core.confirm_light_reason(task, head)
+        if reason is not None:
+            raise DispatchError(
+                f"light acceptance does not hold: {reason}; reset the task to completed")
     worktree = task.get("worktree") or ""
     impl = _last_row(task, "implement")
     if impl is None:
