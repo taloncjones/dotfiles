@@ -4063,10 +4063,10 @@ def dev_tier(worktree, base_ref, paths=None, designated=None, base_sha=None) -> 
     if error:
         return full(f"{DEV_FLOW_PATH} is invalid: {error}")
     if paths is None:
-        listed = _git(worktree, "diff", "--no-renames", "--name-only", mb, head)
+        listed = _git(worktree, "diff", "--no-renames", "--name-only", "-z", mb, head)
         if listed is None:
             return full("changed paths are unreadable")
-        paths = [p for p in listed.splitlines() if p]
+        paths = [p for p in listed.split("\0") if p]
     if not paths:
         return full("the changed path list is empty")
     change_class = _co_review_module("change_class")

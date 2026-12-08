@@ -16249,6 +16249,8 @@ for files in ({"guard.py": "x\n"}, {"hooks/a.py": "x\n"},
     r = tier(files)
     assert r["tier"] == "full" and list(files)[0] in r["reasons"][0], (files, r)
 assert tier({"guardxpy": "x\n", "hooksx/a.py": "x\n"})["tier"] == "light"
+r = tier({"hooks/\u00e9.py": "x\n"})
+assert r["tier"] == "full" and "hooks/\u00e9.py" in r["reasons"][0], r
 many = tier({"hooks/f%d.py" % i: "x\n" for i in range(7)})
 assert many["tier"] == "full" and len(many["reasons"]) == 6 and many["reasons"][-1] == "and 2 more", many
 assert tier({"docs/a.md": "a\n"}, paths=["guard.py"])["tier"] == "full"
