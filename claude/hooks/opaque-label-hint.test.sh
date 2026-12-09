@@ -150,8 +150,7 @@ assert len(pre) == 1 and pre[0]["hooks"] == [
     {"type": "command", "command": "~/.claude/hooks/pr_post_guard.py"}], pre
 post = [e for e in h["PostToolUse"] if e.get("matcher") == "AskUserQuestion"]
 assert len(post) == 1 and post[0]["hooks"] == [
-    {"type": "command", "command": "~/.claude/hooks/pr_post_guard.py"},
-    {"type": "command", "command": "~/.claude/hooks/director_memory.py"}], post
+    {"type": "command", "command": "~/.claude/hooks/pr_post_guard.py"}], post
 PY
 then pass "22 template wiring"; else fail "22 template wiring"; fi
 
