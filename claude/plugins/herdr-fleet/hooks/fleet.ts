@@ -2,7 +2,8 @@ import type {
   FleetDeadline,
   FleetGroup,
   FleetPrRow,
-  FleetAskRow,
+  FleetLinkRow,
+  FleetPanel,
   FleetQueueRow,
   FleetSnapshot,
   FleetTaskRow,
@@ -823,18 +824,37 @@ export function parseQueue(text: string | null): string[] | null {
   return ids.every(id => todoIdOf(id) !== null) ? (ids as string[]) : null
 }
 
-/** Live owner asks from `asks.jsonl`: no drop names one and no decision (`decisions.jsonl`) answers it. */
-export function parseAsks(asksText: string | null, decisionsText: string | null): FleetAskRow[] {
-  const records = (text: string | null) =>
-    (text ?? '').split('\n').map(line => parseJson(line)).filter(rec => rec && rec.v === 1)
-  const closed = new Set<unknown>([
-    ...records(asksText).filter(r => r.event === 'drop').map(r => r.drops),
-    ...records(decisionsText).map(r => r.ask),
-  ])
-  return records(asksText)
-    .filter(r => r.event === 'ask' && typeof r.id === 'string' && typeof r.question === 'string')
-    .filter(r => !closed.has(r.id))
-    .map(r => ({ id: r.id as string, task: typeof r.task === 'string' ? r.task : null, question: r.question as string }))
+/** Owner asks, open requests and links from `memory panel`; malformed entries drop, null when unusable. */
+export function parsePanel(text: string, slug: string): FleetPanel | null {
+  const panel = parseJson(text)
+  if (!panel || panel.v !== 1) return null
+  const list = (value: unknown): Json[] =>
+    Array.isArray(value) ? value.filter((e): e is Json => !!e && typeof e === 'object' && !Array.isArray(e)) : []
+  const links = (value: unknown): FleetLinkRow[] =>
+    list(value).flatMap(e =>
+      typeof e.id === 'string' && typeof e.kind === 'string' && typeof e.url === 'string' && typeof e.title === 'string'
+        ? [{ id: e.id, kind: e.kind, url: e.url, title: e.title }]
+        : [],
+    )
+  const taskLinks: Record<string, FleetLinkRow[]> = {}
+  const byTask = panel.links && typeof panel.links === 'object' ? (panel.links as Json) : {}
+  const tasks = byTask.tasks && typeof byTask.tasks === 'object' ? (byTask.tasks as Json) : {}
+  for (const [task, value] of Object.entries(tasks)) taskLinks[task] = links(value)
+  return {
+    slug,
+    asks: list(panel.away_asks).flatMap(e =>
+      typeof e.id === 'string' && typeof e.question === 'string'
+        ? [{ id: e.id, task: typeof e.task === 'string' ? e.task : null, question: e.question }]
+        : [],
+    ),
+    requests: list(panel.requests).flatMap(e =>
+      typeof e.id === 'string' && typeof e.text === 'string' && typeof e.ts === 'string'
+        ? [{ id: e.id, task: typeof e.task === 'string' ? e.task : null, text: e.text, ts: e.ts }]
+        : [],
+    ),
+    repoLinks: links(byTask.repo),
+    taskLinks,
+  }
 }
 
 /** A queued todo's title: its frontmatter `title:` through labelTitle, else the id. */

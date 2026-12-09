@@ -63,7 +63,10 @@ STATE_ROOT/
     probe-samples.jsonl                # diagnostic probe captures ({ts, cls, probe|raw}); best-effort append after every section-1 probe; safe to delete
     queue.json                        # todos queued to start next (see "queue.json" below); `set-queue` writes it
     rollover-pending.json             # section-1a handover marker {v, token, pane, from_session, from_fence, from_pane, carry, created_ts, expires_ts}; single-use, owner-lock only, 0600
-    decisions.jsonl                   # append-only owner decisions (see "decisions.jsonl" below); fenced verbs and `rollover --carry` write it
+    memory.sqlite3                    # per-repo memory store (see "memory.sqlite3" below): owner messages, requests, links, decisions log; 0600
+    decisions.migrated                # marker: decisions moved into the store; outlives the store (see "Recovery")
+    decisions.jsonl                   # pre-import legacy decisions file, left frozen (see "decisions.jsonl" below); read only on import and rollback
+    decisions.jsonl.pre-restore       # backup `restore-legacy-decisions` makes of decisions.jsonl before it overwrites it
     away.json                         # away-mode flag (see "away.json and asks.jsonl" below); `away` writes it
     asks.jsonl                        # owner questions queued while away; `queue-ask` and `drop-ask` append
     relays.jsonl                      # owner direction relayed by the CEO (see "relays.jsonl" below); `ceo-relay` appends
@@ -252,9 +255,58 @@ the token itself is never logged. A malformed or expired marker reads as
 absent. `carry` (at most 4000 characters) is printed as `carried:` lines in
 the new director's startup block.
 
+### `memory.sqlite3`
+
+SQLite file `STATE_ROOT/<slug>/memory.sqlite3`, mode 0600. It is created
+whole in a temporary file and renamed into place, so a reader never sees a
+half-built store. Tables: `meta`, `messages` (owner chat and
+`AskUserQuestion` answers, `source: chat|answer`), `message_refs`
+(`message_id`, `ref_kind` request|decision|task|ack, `ref_id`), `requests`
+(`status` open|done|dropped|superseded), `links` (published artifact, PRD and
+doc URLs; unique per task and URL) and `decisions` (`seq`, `id`, `rec`: the
+decisions log, one JSON record per row).
+
+- Writers (owner-lock verbs only): `capture-message`, `note-request`,
+  `close-request`, `ack-message`, `note-link`, `retire-link`,
+  `note-decision`, `retire-decision`, `answer-ask`, `take-relay` and the
+  `rollover` carry. The `director_memory.py` hook calls `capture-message`.
+- Readers: the `memory` views, the SessionStart hook (the memory brief and
+  the decisions block), the fleet panel (`memory panel`) and `read_decisions`.
+- Unacknowledged message: a message stays unacknowledged until a
+  `message_refs` row names it. Only a ref clears it: a request
+  (`note-request --message`), a decision (`note-decision --message`), a task,
+  or `ack-message`.
+- Import: every store write re-parses `decisions.jsonl` under the owner lock
+  and inserts its decisions with `INSERT OR IGNORE` by id, so the legacy file
+  stays the source for entries it already holds. The legacy file is not
+  written again; it stays frozen as the pre-import record.
+- `decisions.migrated`: marker written at the first import. It outlives the
+  store. Once it exists, a missing store refuses writes and `decisions` exits
+  1 with `decisions: store missing after migration; see state-layout.md
+  recovery`.
+- `memory export-decisions` prints the store's decisions in the legacy
+  line format. Rollback cutover: `restore-legacy-decisions` (fenced) backs up
+  `decisions.jsonl` to `decisions.jsonl.pre-restore`, rewrites it from the
+  store and prints `restored: <n> decisions`; `reimport-decisions` (fenced)
+  reads it back into the store and prints `reimported: <n> decisions`.
+
+#### Recovery
+
+- Store lost after migration: restore `memory.sqlite3` from a backup, or
+  accept the loss by deleting the `decisions.migrated` marker. Reads then
+  return to the legacy `decisions.jsonl` (decisions written after the import
+  are gone; messages, requests and links have no legacy home).
+- Rollback runbook: (1) in each repo's director pane, run
+  `restore-legacy-decisions` with the live session and fence and check for
+  `restored: <n> decisions`; (2) exit the director; (3) revert the PR and run
+  `update --ai`. Machine state that stays: `memory.sqlite3`,
+  `decisions.migrated`, `decisions.jsonl.pre-restore`. Messages, requests and
+  links have no legacy home and stay only in the store.
+
 ### `decisions.jsonl`
 
-Append-only, one JSON object per line, `v: 1`. Writers: `note-decision`
+Legacy file, frozen at import (see `memory.sqlite3` above); the live log is
+the store's `decisions` table. Format, as written before the import: append-only, one JSON object per line, `v: 1`. Writers: `note-decision`
 (fenced; `event: decision`, `source: owner` or `source: director` from `--source`, `task` a task id or null for
 repo-wide, `text` at most 500 characters), `retire-decision` (fenced;
 `event: retire`, `retires: <id>`), and the `rollover` verb's carry (inside

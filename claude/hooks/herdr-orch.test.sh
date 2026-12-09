@@ -13579,7 +13579,7 @@ assert recs[1]["options"] == ["A", "B"] and recs[1]["recommendation"] == "A", re
 assert run("away", *F, "--off").stdout.splitlines() == off
 d = run("answer-ask", *F, "--id", t_id, "--text", "Owner: stop PROJ-1.").stdout
 assert d.startswith("decision: "), d
-dec = read_jsonl("decisions.jsonl")
+dec = c.read_decisions(rd)
 assert len(dec) == 1 and dec[0]["ask"] == t_id and dec[0]["task"] == "PROJ-1", dec
 assert "already answered" in run("answer-ask", *F, "--id", t_id, "--text", "again").stdout
 assert run("answer-ask", *F, "--id", "nope", "--text", "x", ok=False).returncode == 2
@@ -13601,7 +13601,7 @@ aid = run("queue-ask", *F, "--task", "PROJ-1", "--question", "Stop it?").stdout.
 t_fence = claim("T", "--stale-secs", "0")
 out = nxt("T", t_fence)
 assert any(l.startswith("away: on since ") and l.endswith(", 1 asks queued") for l in out), out
-names = ("away.json", "asks.jsonl", "decisions.jsonl")
+names = ("away.json", "asks.jsonl", "memory.sqlite3")
 def snap():
     return [open(os.path.join(rd, n), "rb").read() if os.path.exists(os.path.join(rd, n)) else None
             for n in names]

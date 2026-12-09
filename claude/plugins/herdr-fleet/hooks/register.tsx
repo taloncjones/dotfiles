@@ -3,8 +3,9 @@ import type { Hook, Register } from 'claude-code'
 
 import type {
   FleetLease,
+  FleetLinkRow,
+  FleetRequestRow,
   FleetPrRow,
-  FleetAskRow,
   FleetQueueRow,
   FleetSnapshot,
   FleetTab,
@@ -20,8 +21,9 @@ import {
   age,
   boardHref,
   clip,
+  safeHttps,
   jiraHref,
-  parseAsks,
+  parsePanel,
   parseQueue,
   plain,
   queueTitle,
@@ -49,7 +51,7 @@ import {
 import type { FleetStack } from './fleet'
 
 type Dollar = Parameters<Hook<'session.start'>>[0]
-type Kind = 'tasks' | 'prs' | 'archive' | 'deadlines' | 'board'
+type Kind = 'tasks' | 'prs' | 'archive' | 'deadlines' | 'board' | 'panel'
 
 const PANE = 'herdr-fleet'
 const TASK_TICK_MS = 15000
@@ -66,6 +68,7 @@ const EMPTY: FleetSnapshot = {
   ghError: null,
   deadlines: null,
   queue: null,
+  panel: null,
   board: null,
   jiraUrl: null,
   readError: null,
@@ -90,8 +93,9 @@ function view(snap: FleetSnapshot) {
   const ghError = snap.ghError && snap.ghError.slug === slug ? snap.ghError : null
   const deadlines = snap.deadlines && snap.deadlines.slug === slug ? snap.deadlines : null
   const queue = snap.queue && snap.queue.slug === slug ? snap.queue : null
+  const panel = snap.panel && snap.panel.slug === slug ? snap.panel : null
   const board = snap.board && snap.board.slug === slug ? snap.board.path : null
-  return { slug, live, archived, prs, ghError, deadlines, queue, board }
+  return { slug, live, archived, prs, ghError, deadlines, queue, panel, board }
 }
 
 function clock(ms: number): string {
@@ -107,6 +111,7 @@ function createFleet($: Dollar, generation: number) {
     archive: null,
     deadlines: null,
     board: null,
+    panel: null,
   }
   const triggered = new Map<Kind, Promise<void>>()
 
@@ -250,15 +255,14 @@ function createFleet($: Dollar, generation: number) {
     slug: string,
     repoRoot: string | null,
   ): Promise<FleetSnapshot['queue']> {
-    const asks = parseAsks(await readText(`${dir}/asks.jsonl`), await readText(`${dir}/decisions.jsonl`))
     const ids = parseQueue(await readText(`${dir}/queue.json`))
-    if (ids === null) return { slug, state: 'unreadable', asks }
+    if (ids === null) return { slug, state: 'unreadable' }
     const rows: FleetQueueRow[] = []
     for (const id of repoRoot === null ? [] : ids) {
       const text = await readText(`${repoRoot}/.todos/pending/${id}.md`)
       if (text !== null) rows.push({ id, title: queueTitle(id, text) })
     }
-    return { slug, state: 'ok', rows, asks }
+    return { slug, state: 'ok', rows }
   }
 
   async function refreshArchive(): Promise<void> {
@@ -356,6 +360,27 @@ function createFleet($: Dollar, generation: number) {
     await publish(slug, s => ({ ...s, deadlines: { slug, at, rows: parseDeadlines(text) } }))
   }
 
+  // Read-only core verb; a failed or unusable run keeps the previous panel.
+  async function refreshPanel(): Promise<void> {
+    const slug = heldSlug((await read($, snapAtom)).lease)
+    if (slug === null) return
+    let panel: FleetSnapshot['panel']
+    try {
+      const core = `${await configDir()}/hooks/herdr_orch_core.py`
+      const ran = await $.process.run(
+        ['python3', core, 'memory', 'panel', '--repo-slug', slug],
+        { timeoutMs: GH_TIMEOUT_MS },
+      )
+      if (ran.exitCode !== 0) return
+      panel = parsePanel(ran.stdout, slug)
+    } catch {
+      return
+    }
+    if (panel === null) return
+    const next = panel
+    await publish(slug, s => ({ ...s, panel: next }))
+  }
+
   // The board file sits under a per-account directory; ask the account-scope CLI which one.
   async function refreshBoard(): Promise<void> {
     const snap = await read($, snapAtom)
@@ -401,6 +426,7 @@ function createFleet($: Dollar, generation: number) {
     archive: refreshArchive,
     deadlines: refreshDeadlines,
     board: refreshBoard,
+    panel: refreshPanel,
   }
 
   function start(kind: Kind): Promise<void> {
@@ -433,12 +459,16 @@ function createFleet($: Dollar, generation: number) {
       triggered.get('archive') ?? forced('archive'),
       triggered.get('deadlines') ?? forced('deadlines'),
       triggered.get('board') ?? forced('board'),
+      forced('panel'),
     ])
   }
 
   return {
     refreshAll,
-    startTasks: () => void start('tasks'),
+    startTasks: () => {
+      void start('tasks')
+      void start('panel')
+    },
     startSlow: () => {
       void start('prs')
       void start('archive')

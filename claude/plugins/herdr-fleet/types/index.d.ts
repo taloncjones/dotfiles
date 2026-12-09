@@ -55,8 +55,17 @@ export type FleetPrRow = {
 export type FleetQueueRow = { id: string; title: string }
 export type FleetAskRow = { id: string; task: string | null; question: string }
 export type FleetQueue =
-  | { slug: string; state: 'unreadable'; asks: FleetAskRow[] }
-  | { slug: string; state: 'ok'; rows: FleetQueueRow[]; asks: FleetAskRow[] }
+  | { slug: string; state: 'unreadable' }
+  | { slug: string; state: 'ok'; rows: FleetQueueRow[] }
+export type FleetRequestRow = { id: string; task: string | null; text: string; ts: string }
+export type FleetLinkRow = { id: string; kind: string; url: string; title: string }
+export type FleetPanel = {
+  slug: string
+  asks: FleetAskRow[]
+  requests: FleetRequestRow[]
+  repoLinks: FleetLinkRow[]
+  taskLinks: Record<string, FleetLinkRow[]>
+}
 export type FleetLease =
   | { kind: 'none' }
   | { kind: 'ambiguous'; slugs: string[] }
@@ -71,6 +80,7 @@ export type FleetSnapshot = {
   ghError: { slug: string; reason: string } | null
   deadlines: { slug: string; at: number; rows: Record<string, FleetDeadline> } | null
   queue: FleetQueue | null
+  panel: FleetPanel | null
   board: { slug: string; path: string | null } | null
   jiraUrl: string | null
   readError: string | null

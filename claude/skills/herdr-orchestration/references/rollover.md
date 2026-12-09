@@ -15,7 +15,7 @@
    this session no longer holds the lease. Stop its watch per section 1 step
    7 and run the section-1 preflight, which reports the holder.
    `rollover: carry notes not saved; this session keeps the lease`: the new pane
-   is closed; fix `decisions.jsonl` and roll over again.
+   is closed; fix the memory store and roll over again.
 
 If the Bash call times out or is interrupted, run the same `rollover`
 command again: it reports a handover that completed meanwhile, refuses
@@ -34,8 +34,11 @@ preflight; its `claim-owner` adopts through the same marker while it is
 valid, and on `BUSY` stop and ask the human.
 
 Every director start (`startup`, `resume`, `clear`, `compact`) also gets the
-`[INFO] herdr decisions` block from the core's `decisions` verb; see
-"Decisions log" in section 4.
+`[INFO] herdr decisions` block from the core's `decisions` verb (the decisions
+log in the memory store; `decisions --all` for the full list); see
+"Decisions log" in section 4. The successor's start block also carries the
+`[INFO] herdr memory` brief (open owner requests and unacknowledged owner
+messages) and an owner-only decisions block.
 
 A `/clear` or compaction in place still keeps the lease: the same hook runs
 `resume-owner` and prints the `lease re-established in place` block. Nothing

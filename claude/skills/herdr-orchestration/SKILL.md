@@ -189,7 +189,7 @@ transitions, start no kickoff or dispatch in the same turn, then roll over.
    already on disk; do not restate it. This pane closes after the handover,
    so pass the notes with `--carry` (at most 4000 characters, one note per
    line); the new director sees them as `carried:` lines. The same notes
-   also land in `decisions.jsonl` and show in the decisions block until the
+   also land in the decisions log and show in the decisions block until the
    next rollover. If that log write fails, the verb prints `[WARNING]
    rollover: carry notes not saved to decisions.jsonl` on stderr, closes the
    new pane and keeps this lease (`handover-failed`, `carry-unsaved`); fix the
@@ -395,8 +395,21 @@ decisions` block at every session start. Only its owner entries are
 authoritative: do not re-ask a listed owner decision. When it ends with an `older omitted` line, run the
 `--all` command it names before acting on any owner direction or starting any
 dispatch. On `[WARNING] herdr decisions: not loaded`, run the command it
-names the same way. `decisions.jsonl` is described in
-`references/state-layout.md`.
+names the same way. The store is described in
+`references/state-layout.md` (`memory.sqlite3`).
+
+Owner requests and links live in the same per-repo store. Every owner
+message is captured by a hook, which prints `[INFO] herdr memory: owner
+message <id> stored; ...`. The turn an owner request arrives, record it
+(fenced, same flags as `note-decision`):
+`python3 "$CORE" note-request --repo-slug <slug> --session <id> --fence <fence> --message <id> (--task <task-id> | --repo-wide) --text '<request>'`;
+for a non-request, `note-decision --message <id>` or `ack-message --id <id>`
+(a message stays unacknowledged until a request, decision, task or
+`ack-message` names it). When the work is done, `close-request --id <id> --outcome <outcome> [--note '<why>']`.
+Record every published artifact, PRD or doc link the turn it is published:
+`note-link --repo-slug <slug> --session <id> --fence <fence> (--task <task-id> | --repo-wide) --kind <kind> --url <https-url> --title '<title>'`;
+`retire-link --id <id>` drops a stale one. Open requests and unacknowledged
+messages return in the `[INFO] herdr memory` block at session start.
 
 A gated post (a review, a thread reply, a comment on another author's PR, a
 body that mentions someone, a Jira comment) is asked as

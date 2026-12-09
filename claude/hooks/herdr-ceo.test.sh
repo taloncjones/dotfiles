@@ -663,8 +663,7 @@ def nxt():
                "--workspaces-json", wss).stdout.splitlines()
 
 def decisions():
-    path = os.path.join(rd, "decisions.jsonl")
-    return [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+    return c.read_decisions(rd)
 PYFIX
 check "D1 and D6 next lists the pending relay with its take-relay command and changed: yes" $PY - "$DFIX" <<'PYEOF'
 import sys
