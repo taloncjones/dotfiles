@@ -73,7 +73,7 @@ STATE_ROOT/
       <task_id>.review.json           # review worker verdict (separate file)
       <task_id>.spend.jsonl           # mech spend ledger (start/end lines)
       <task_id>.brief.md              # mech kickoff brief file (--brief-file)
-      <task_id>.<agent>.brief.md      # rendered worker brief (render-brief); inert text, safe to delete
+      <task_id>.<agent>.brief.md      # rendered worker brief (render-brief); ship briefs (agent = launch id minus its 12-hex tail) are read by merge-ready, so deleting one makes an override gate unmergeable
       <task_id>.lessons.md            # lesson ledger, director-written, append-only (see Lesson ledger)
       orch-edits.jsonl                # tasks/orch-edits.jsonl bounded edit-marker audit
     bindings/
@@ -208,7 +208,8 @@ STATE_ROOT/
   `claim-owner`/`refresh-owner --messaging-socket`; `pid` is taken from the
   socket basename when one is stored (the Claude process). Read by the
   worker hook (`post_wake`) to push a wake line; absent in older records
-  and treated as `null`.
+  and treated as `null`. Past the heartbeat window, `post_wake` still
+  delivers when the `pid` is alive and its `pid_start` matches or is absent.
 - **Process start identity:** `pid_start` (from `process_start_id`:
   `linux:<boot_id>:<starttime>` or `ps:<lstart>`) is written at claim.
   Same-process adoption requires it to match; a record without it (written

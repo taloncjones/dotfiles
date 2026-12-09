@@ -3385,6 +3385,31 @@ def test_ship_launch_fits_a_long_task_id_in_the_agent_name_limit():
         fixture.close()
 
 
+def test_ship_launch_id_parses_back_to_the_brief_agent():
+    for brief_agent in ("ship-td-a", "ship-2026-09-29-tell-every-sessi"):
+        fixture = Fixture()
+        try:
+            launch_id_agent = herdr_dispatch.ship_agent_name(f"{brief_agent}-000000000000")
+            fixture.env["FAKE_RUNTIME"] = "claude"
+            fixture.env["FAKE_AGENT"] = launch_id_agent
+            original_uuid4 = herdr_dispatch.uuid.uuid4
+            herdr_dispatch.uuid.uuid4 = lambda: herdr_dispatch.uuid.UUID(int=0)
+            try:
+                herdr_dispatch.launch(
+                    repo_slug=fixture.slug, task_id="td-a", session="S", fence=1,
+                    workspace_id="w1", pane_id="w1:p1", phase="ship", agent=brief_agent,
+                    route=ship_route(), cwd=fixture.repo, sandbox="read-only",
+                    prompt="run the gate", herdr_cli=str(fixture.bin), env=fixture.env,
+                    start_timeout_ms=4000, prompt_timeout_ms=1000,
+                )
+            finally:
+                herdr_dispatch.uuid.uuid4 = original_uuid4
+            row = fixture.worker_records()[-1]
+            assert core.launch_brief_agent(row["launch_id"]) == brief_agent, row
+        finally:
+            fixture.close()
+
+
 def test_ship_launch_refuses_a_writable_sandbox_a_codex_runtime_or_an_odd_agent():
     fixture = Fixture()
     try:
@@ -8110,6 +8135,7 @@ for name, test in (
     ("ship launch refuses a pane a non-ship row used", test_ship_launch_refuses_a_pane_a_non_ship_row_used),
     ("ship launch accepts a pane only ship rows used", test_ship_launch_accepts_a_pane_only_ship_rows_used),
     ("a ship launch fits a long task id in the agent name limit", test_ship_launch_fits_a_long_task_id_in_the_agent_name_limit),
+    ("ship launch id parses back to the brief agent", test_ship_launch_id_parses_back_to_the_brief_agent),
     ("a ship launch refuses a writable sandbox, a Codex runtime or an odd agent", test_ship_launch_refuses_a_writable_sandbox_a_codex_runtime_or_an_odd_agent),
     ("an unknown phase is refused with the supported list", test_unknown_phase_is_refused_with_the_supported_list),
     ("reprompt refuses a ship launch", test_reprompt_refuses_a_ship_launch),

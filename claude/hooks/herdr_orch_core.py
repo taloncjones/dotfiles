@@ -746,6 +746,22 @@ def agent_name(prefix: str, task_id: str, existing=()) -> str:
     return name
 
 
+LAUNCH_ID_RE = re.compile(r"(?P<agent>.+)-[0-9a-f]{12}\Z")
+
+
+def launch_brief_agent(launch_id):
+    """The brief agent a launch id was minted from (herdr_dispatch.launch), or None."""
+    m = LAUNCH_ID_RE.match(launch_id) if isinstance(launch_id, str) else None
+    if m and AGENT_NAME_RE.match(m.group("agent")):
+        return m.group("agent")
+    return None
+
+
+def brief_path(rd, task_id, agent):
+    """tasks/<task_id>.<agent>.brief.md under the repo state dir."""
+    return Path(rd) / "tasks" / f"{task_id}.{agent}.brief.md"
+
+
 BRIEF_TEMPLATE_PATH = (Path(__file__).resolve().parents[1] / "skills" / "herdr-orchestration"
                        / "references" / "brief-template.md")
 BRIEF_BLOCK_RE = re.compile(r"^```brief:([a-z0-9-]+)\n(.*?)\n```$", re.M | re.S)
@@ -820,7 +836,8 @@ def _record_agent_names(task, where):
     agents = [w.get("agent") for w in workers or [] if isinstance(w, dict)]
     _require(all(a is None or isinstance(a, str) for a in agents),
              f"{where} is malformed: a worker agent is not a string{hint}")
-    return set(agents)
+    briefs = [launch_brief_agent(w.get("launch_id")) for w in workers or [] if isinstance(w, dict)]
+    return set(agents) | {b for b in briefs if b}
 
 
 def _bound_worker_agents(rd, task_id):
@@ -1608,8 +1625,8 @@ def wake_line(repo_slug, ws, event, ts=None, nonce=None) -> str:
 
 
 def heartbeat_reason(hb, now) -> str:
-    """"ok" when an owner heartbeat is fresh enough to deliver a wake to,
-    else the wake guard's refusal reason."""
+    """"ok" when an owner heartbeat is fresh, else the refusal reason
+    ("stale-heartbeat" is the one post_wake proves liveness past)."""
     if isinstance(hb, bool) or not isinstance(hb, (int, float)) or not math.isfinite(hb):
         return "bad-heartbeat"
     if now - hb > WAKE_HEARTBEAT_STALE_SECS:
@@ -1619,10 +1636,38 @@ def heartbeat_reason(hb, now) -> str:
     return "ok"
 
 
+_PID_SETTLED = "pid-settled"   # alive and confirmed, or not judgeable: stop judging
+
+
+def _pid_gone_reason(pid, recorded_start, timeout=5):
+    """pid-dead or pid-recycled when pid is provably not the process that
+    recorded recorded_start; _PID_SETTLED when it is confirmed the same or
+    cannot be judged; None when alive but identity is unconfirmed."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "pid-dead"
+    except PermissionError:
+        pass
+    except (OSError, OverflowError):
+        return _PID_SETTLED
+    if not isinstance(recorded_start, str) or timeout <= 0:
+        return None
+    current = coordination.process_start_id(pid, timeout=timeout)
+    if isinstance(current, str):
+        if recorded_start == current:
+            return _PID_SETTLED
+        # linux: versus ps: is a probe change, not a different process.
+        if recorded_start.split(":", 1)[0] == current.split(":", 1)[0]:
+            return "pid-recycled"
+    return None
+
+
 def post_wake(rd, ws, event, own_socket="", now=None) -> str:
     """Push one wake line to the owning orchestrator's inbox socket named in
     owner.json. Every guard returns a distinct reason and sends nothing; only
-    "sent" means a line left this process. Never raises; 2s wall budget."""
+    "sent" means a line left this process. A stale heartbeat still delivers
+    to a live holder. Never raises; 2s wall budget."""
     if event not in WAKE_EVENTS and event != CEO_WAKE_EVENT:
         return "bad-event"
     repo_slug = os.path.basename(str(rd))
@@ -1642,8 +1687,9 @@ def post_wake(rd, ws, event, own_socket="", now=None) -> str:
         return "no-socket"
     now = time.time() if now is None else now
     reason = heartbeat_reason(owner.get("heartbeat_ts"), now)
-    if reason != "ok":
+    if reason not in ("ok", "stale-heartbeat"):
         return reason
+    stale = reason == "stale-heartbeat"   # an idle director is alive: prove the pid, not the age
     pid = owner.get("pid")
     if isinstance(pid, str) and pid.isdigit():
         pid = int(pid)   # legacy records written by the pre-flag CLI
@@ -1654,6 +1700,11 @@ def post_wake(rd, ws, event, own_socket="", now=None) -> str:
         return "bad-path"
     if own_socket and normalize_socket_path(own_socket) == norm:
         return "own-socket"
+    if stale:
+        gone = _pid_gone_reason(pid, owner.get("pid_start"),
+                                timeout=deadline - time.monotonic())
+        if gone in ("pid-dead", "pid-recycled"):
+            return gone
     try:
         st_sock = _lstat(norm)
         st_dir = _lstat(norm.rpartition("/")[0])
@@ -2479,12 +2530,12 @@ BACKSTOP_DIRS = {"tasks": tuple((s, valid_task_id) for s in _RECORD_SUFFIXES)}
 BACKSTOP_GRACE_SECS = 120
 # Kept well under WAKE_HEARTBEAT_STALE_SECS (900) so a director idle for the
 # whole backstop window still wakes in time to refresh its own heartbeat --
-# otherwise a stalled worker with no completion record (a block, or an exit
-# with nothing written) has no path back to the director at all.
+# otherwise its lease reads stale to takeover and fleet status while it is
+# merely idle. Worker wakes do not depend on it (post_wake proves liveness).
 BACKSTOP_HEARTBEAT_SECS = 600
 # The keepalive backstop refreshes the lease itself on this wall-clock
-# cadence: two chances inside WAKE_HEARTBEAT_STALE_SECS, so worker pushes
-# stay deliverable without waking an idle director.
+# cadence: two chances inside WAKE_HEARTBEAT_STALE_SECS, so the lease stays
+# fresh without waking an idle director.
 BACKSTOP_REFRESH_SECS = 300
 ACTIVE_STATUSES = frozenset({"in-progress", "blocked", "review-dispatched"})
 
@@ -2916,22 +2967,11 @@ def _launcher_holder_gone(rd, cur, host=None):
     marker = read_rollover_pending(rd)
     if marker is not None and marker_live(marker, cur["session_id"], cur["fence"]):
         return None
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return "pid-dead"
-    except PermissionError:
-        pass
-    except (OSError, OverflowError):
+    gone = _pid_gone_reason(pid, cur.get("pid_start"))
+    if gone == _PID_SETTLED:
         return None
-    recorded = cur.get("pid_start")
-    current = coordination.process_start_id(pid)
-    if isinstance(recorded, str) and isinstance(current, str):
-        if recorded == current:
-            return None
-        # linux: versus ps: is a probe change, not a different process.
-        if recorded.split(":", 1)[0] == current.split(":", 1)[0]:
-            return "pid-recycled"
+    if gone is not None:
+        return gone
     try:
         os.lstat(sock)
     except FileNotFoundError:
@@ -4460,8 +4500,8 @@ def pending_since(rd, task):
 
 
 def owner_lease(rd, now) -> str:
-    """live, stale, absent or unreadable for the owner.json mirror, by the
-    same heartbeat rule post_wake delivers wakes on."""
+    """live, stale, absent or unreadable for the owner.json mirror, by
+    heartbeat age alone (post_wake delivers to an idle live holder too)."""
     try:
         owner = json.loads(read_payload_text(_owner_path(rd)))
     except (FileNotFoundError, NotADirectoryError):
@@ -6779,14 +6819,15 @@ def _override_brief_mismatch(rd, task, task_id, launch, expected):
     claimed = expected.get("owner_override")
     claimed = claimed.get("decision") if isinstance(claimed, dict) else None
     rows = task.get("workers") if isinstance(task.get("workers"), list) else []
-    agents = [r.get("agent") for r in rows if isinstance(r, dict)
-              and r.get("phase") == "ship" and r.get("launch_id") == launch]
+    ran = any(isinstance(r, dict) and r.get("phase") == "ship" and r.get("launch_id") == launch
+              for r in rows)
+    agent = launch_brief_agent(launch)
     briefed = set()
-    for agent in agents:
+    if ran and agent:
         try:
-            text = read_payload_text(Path(rd) / "tasks" / f"{task_id}.{agent}.brief.md")
+            text = read_payload_text(brief_path(rd, task_id, agent))
         except (OSError, ValueError, TypeError):
-            continue
+            text = ""
         briefed.update(re.findall(r"(?m)^herdr-ship-owner-override: (\S+)[ \t]*$", text))
     if briefed == ({claimed} if claimed else set()):
         return None
@@ -9720,7 +9761,7 @@ def _main(argv=None) -> int:
         repo_root = _PAYLOAD_SELECTION.get()["context"]["root"]
         agent, text = render_brief(rd, record, ns, repo_root)
         data = text.encode("utf-8")
-        path = rd / "tasks" / f"{ns.task_id}.{agent}.brief.md"
+        path = brief_path(rd, ns.task_id, agent)
         parent, name = open_state_parent(coordination.payload_path(str(path)))
         try:
             atomic_bytes_at(parent, name, data)

@@ -11,7 +11,14 @@ if [[ $(uname) == "Darwin" ]]; then
     fi
 else
 # Linux
-    DIRECTORY="/home/linuxbrew/.linuxbrew/bin/brew"
+    if command -v brew >/dev/null 2>&1 && _brew_prefix="$(brew --prefix 2>/dev/null)" && [[ -n $_brew_prefix ]]; then
+        DIRECTORY="$_brew_prefix/bin/brew"
+    elif [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew && -x $HOME/.linuxbrew/bin/brew ]]; then
+        DIRECTORY="$HOME/.linuxbrew/bin/brew"
+    else
+        DIRECTORY="/home/linuxbrew/.linuxbrew/bin/brew"
+    fi
+    unset _brew_prefix
 fi
 
 eval "$($DIRECTORY shellenv)"

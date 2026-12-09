@@ -11,7 +11,16 @@ if test ! "$(which brew)"; then
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"
 
   # Add Homebrew to PATH for this session
-  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+  # The installer uses /home/linuxbrew/.linuxbrew; $HOME/.linuxbrew is a manual install
+  BREW_HOME=/home/linuxbrew/.linuxbrew
+  if [ ! -x "$BREW_HOME/bin/brew" ] && [ -x "$HOME/.linuxbrew/bin/brew" ]; then
+    BREW_HOME="$HOME/.linuxbrew"
+  fi
+  if [ ! -x "$BREW_HOME/bin/brew" ]; then
+    echo "linux.sh: brew not found at /home/linuxbrew/.linuxbrew/bin/brew or $HOME/.linuxbrew/bin/brew after install" >&2
+    exit 1
+  fi
+  eval "$("$BREW_HOME"/bin/brew shellenv)"
 fi
 
 # Update Homebrew recipes

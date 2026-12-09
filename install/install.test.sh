@@ -3,13 +3,19 @@ set -e
 
 PASS=0
 FAIL=0
+SKIP=0
 
 assert() {
     label="$1"
     shift
-    if "$@" >/dev/null 2>&1; then
+    rc=0
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then
         printf 'PASS  %s\n' "$label"
         PASS=$((PASS + 1))
+    elif [ "$rc" = 77 ]; then
+        printf 'SKIP  %s\n' "$label"
+        SKIP=$((SKIP + 1))
     else
         printf 'FAIL  %s\n' "$label" >&2
         FAIL=$((FAIL + 1))
@@ -168,6 +174,95 @@ assert "zsh.sh on macOS x86_64 keeps /usr/local zsh" zsh_case_macos_x86
 assert "zsh.sh skips chsh when SHELL already matches" zsh_case_skip_chsh
 assert "zsh.sh skips the /etc/shells append when the entry exists" zsh_case_skip_append
 
+# TEST_FORCE_SYSTEM_BREW=1 simulates a host with the system linuxbrew, to exercise the skip path.
+system_brew() { [ -n "$TEST_FORCE_SYSTEM_BREW" ] || [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; }
+
+# Linux brew prefix detection in linux.sh and zsh/.zprofile. Stub brew prints its own path on
+# shellenv so the case can see which prefix was used. PATH is pinned to the stub dir.
+brew_stub() {
+    mkdir -p "$1/bin"
+    printf '%s\n' '#!/bin/sh' 'case $1 in --prefix) echo "${STUB_PREFIX:-}";; shellenv) echo "echo SEEN:$0 >>\"$SEEN_LOG\"";; esac' >"$1/bin/brew"
+    chmod +x "$1/bin/brew"
+}
+run_profile() {
+    pt=$(mktemp -d) || return 1
+    mkdir -p "$pt/bin" "$pt/home"
+    printf '#!/bin/sh\necho Linux\n' >"$pt/bin/uname"
+    chmod +x "$pt/bin/uname"
+    : >"$pt/seen"
+}
+profile_source() {
+    HOME="$pt/home" SEEN_LOG="$pt/seen" PATH="$pt/bin:/usr/bin:/bin" zsh -c 'source zsh/.zprofile' >"$pt/out" 2>&1
+}
+profile_case_prefix() {
+    run_profile || return 1
+    brew_stub "$pt/pfx"
+    ln -s "$pt/pfx/bin/brew" "$pt/bin/brew"
+    STUB_PREFIX="$pt/pfx" profile_source
+    r=0
+    grep -qx "SEEN:$pt/pfx/bin/brew" "$pt/seen" || r=1
+    rm -rf "$pt"
+    return "$r"
+}
+profile_case_home_fallback() {
+    run_profile || return 1
+    ! system_brew || { rm -rf "$pt"; return 77; }
+    brew_stub "$pt/home/.linuxbrew"
+    profile_source
+    r=0
+    grep -qx "SEEN:$pt/home/.linuxbrew/bin/brew" "$pt/seen" || r=1
+    rm -rf "$pt"
+    return "$r"
+}
+profile_case_default() {
+    run_profile || return 1
+    ! system_brew || { rm -rf "$pt"; return 77; }
+    profile_source
+    r=0
+    grep -q '/home/linuxbrew/.linuxbrew/bin/brew' "$pt/out" || r=1
+    rm -rf "$pt"
+    return "$r"
+}
+# linux.sh: stub curl emits an installer that creates $HOME/.linuxbrew; brew is absent from PATH until then.
+linux_case_home_install() {
+    lt=$(mktemp -d) || return 1
+    ! system_brew || { rm -rf "$lt"; return 77; }
+    mkdir -p "$lt/bin" "$lt/home"
+    printf '%s\n' '#!/bin/sh' 'echo "mkdir -p \$HOME/.linuxbrew/bin; cp $LT_BREW \$HOME/.linuxbrew/bin/brew"' >"$lt/bin/curl"
+    printf '%s\n' '#!/bin/sh' 'echo "$0" >>"$SEEN_LOG"' >"$lt/brew-src"
+    chmod +x "$lt/brew-src"
+    chmod +x "$lt/bin/curl"
+    : >"$lt/seen"
+    r=0
+    HOME="$lt/home" LT_BREW="$lt/brew-src" SEEN_LOG="$lt/seen" DOTFILEDIR="$PWD" PATH="$lt/bin:/usr/bin:/bin" /bin/bash install/linux/linux.sh >"$lt/out" 2>&1 || true
+    grep -q "$lt/home/.linuxbrew/bin/brew" "$lt/out" "$lt/seen" || r=1
+    rm -rf "$lt"
+    return "$r"
+}
+
+# linux.sh: installer leaves no brew anywhere; must exit 1 naming both paths before any eval.
+linux_case_no_brew() {
+    lt=$(mktemp -d) || return 1
+    ! system_brew || { rm -rf "$lt"; return 77; }
+    mkdir -p "$lt/bin" "$lt/home"
+    printf '%s\n' '#!/bin/sh' 'echo true' >"$lt/bin/curl"
+    chmod +x "$lt/bin/curl"
+    r=0
+    lrc=0
+    HOME="$lt/home" DOTFILEDIR="$PWD" PATH="$lt/bin:/usr/bin:/bin" /bin/bash install/linux/linux.sh >"$lt/out" 2>&1 || lrc=$?
+    [ "$lrc" = 1 ] || r=1
+    grep -q '/home/linuxbrew/.linuxbrew/bin/brew' "$lt/out" || r=1
+    grep -q "$lt/home/.linuxbrew/bin/brew" "$lt/out" || r=1
+    rm -rf "$lt"
+    return "$r"
+}
+
+assert ".zprofile on Linux uses the brew --prefix path" profile_case_prefix
+assert ".zprofile on Linux falls back to the HOME linuxbrew" profile_case_home_fallback
+assert ".zprofile on Linux defaults to the system linuxbrew path" profile_case_default
+assert "linux.sh uses the HOME linuxbrew when the installer put it there" linux_case_home_install
+assert "linux.sh exits 1 naming both prefixes when no brew is installed" linux_case_no_brew
+
 # defaults.sh: stubbed PlistBuddy; PATH is the stub dir alone so a missed stub cannot touch the machine.
 run_defaults() {
     dt=$(mktemp -d) || return 1
@@ -251,5 +346,5 @@ assert "defaults.sh rerun is idempotent" defaults_case_rerun
 assert "defaults.sh converges from a partial key state" defaults_case_partial
 assert "defaults.sh aborts when Set and Add both fail" defaults_case_failure_aborts
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [ "$FAIL" = 0 ]

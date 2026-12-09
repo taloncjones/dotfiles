@@ -274,7 +274,7 @@ def _valid_pid_start(value):
     return isinstance(value, str) and 0 < len(value) <= 128
 
 
-def process_start_id(pid):
+def process_start_id(pid, timeout=5):
     """A string naming one process lifetime, so a recycled pid never matches
     the process that wrote a lease. None when it cannot be read or is
     not a valid pid_start."""
@@ -292,7 +292,7 @@ def process_start_id(pid):
         pass
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                              capture_output=True, text=True, timeout=5, check=False,
+                              capture_output=True, text=True, timeout=timeout, check=False,
                               env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     except (OSError, subprocess.SubprocessError):
         return None
