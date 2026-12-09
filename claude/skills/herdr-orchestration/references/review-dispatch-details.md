@@ -183,3 +183,9 @@ worker's commit, CI and the final co-review gate.
   file renders nothing and an invalid file refuses the brief.
 - Revoke: to put an accepted task on the full tier, write it `completed`
   with `review_head_sha` null and `dev_tier: "full"` in one `write-task`.
+
+## Verify-contract exits
+
+Moved from SKILL.md section 4, contract gate.
+
+Exit 2 (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an integrity halt: surface it and stop advancing this task; never dispatch review, never re-pin to clear it. Exit 3 (contract file missing) tries one recovery first: in the parent directory of the task's frozen spec (`plan_artifacts` entry with `kind: spec`), find the `contract-*.json` whose sha256 equals `contract_sha256`; exactly one match -> copy it byte-for-byte to `<worktree>/<contract_path>` (an ignored path outside the orchestrator edit guard's guarded set), re-read the sha, and re-run this gate once; no `plan_artifacts` (mech task) or no match -> the same integrity halt. Exit 5 fires only on a valid record lacking pin fields -- the grandfather path (task predates contracts): warn `[WARNING] no contract pinned (pre-contract task)` and treat this gate as passed.

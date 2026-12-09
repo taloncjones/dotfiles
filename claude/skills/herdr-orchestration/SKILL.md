@@ -479,7 +479,7 @@ Correlate these independent facts, all keyed to the same `task_id`/
    (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an
    integrity halt: surface it and stop advancing this task; never dispatch
    review, never re-pin to clear it. Exits 3 (contract file missing) and 5
-   (no pin fields): read `references/contract-pinning.md` ("Verify-contract
+   (no pin fields): read `references/review-dispatch-details.md` ("Verify-contract
    exits"). This gate augments facts 1-5; it
    never replaces them. Every `write-task` in sections 4-6 rewrites the FULL
    record -- always carry `contract_path`, `contract_sha256`, and
