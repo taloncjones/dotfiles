@@ -36,6 +36,8 @@ type World = {
   verbRuns: string[][]
   verbRunning: number
   verbMax: number
+  panel: GhAnswer
+  panelRuns: string[][]
   env: Record<string, string>
   scope: GhAnswer
   scopeEvents: any[]
@@ -47,6 +49,7 @@ function newWorld(files: Record<string, string> = {}): World {
     runs: [], running: 0, maxRunning: 0, opened: [], logs: [], repoFails: false, openFails: false,
     root: '/repo', reads: [],
     verb: OK_VERB, verbGate: null, verbRuns: [], verbRunning: 0, verbMax: 0,
+    panel: OK_VERB, panelRuns: [],
     env: { HOME: '/h' }, scope: { exitCode: 1, stdout: '', stderr: 'no scope' }, scopeEvents: [],
   }
 }
@@ -118,6 +121,11 @@ function stub(on: any, w: World) {
       w.scopeEvents.push(e)
       if (w.scope === 'reject') return next(e)
       return { value: w.scope }
+    }
+    if (e.argv[0] === 'python3' && e.argv[2] === 'memory') {
+      w.panelRuns.push([...e.argv])
+      if (w.panel === 'reject') return next(e)
+      return { value: w.panel }
     }
     if (e.argv[0] === 'python3') {
       w.verbRuns.push([...e.argv])
@@ -1514,21 +1522,24 @@ test('the queue tab lists queued todos with board links', async ($, on) => {
   expect(all.join('\n')).not.toContain('Backlog only')
 })
 
+const panelOut = (over: object = {}) => ({
+  exitCode: 0,
+  stdout: JSON.stringify({ v: 1, away_asks: [], requests: [], links: { repo: [], tasks: {} }, ...over }),
+  stderr: '',
+})
+
 test('the queue tab lists queued owner asks above queued todos', async ($, on) => {
-  const ask = (id: string, task: string | null, question: string) =>
-    JSON.stringify({ v: 1, event: 'ask', id, task, question })
   const w = newWorld({
     ...owner('a'), ...boardFiles(),
     [`${ROOT}/a/queue.json`]: JSON.stringify({ v: 1, todos: ['q1', 'q2'] }),
     ...todoFile('q1', 'First thing'), ...todoFile('q2', 'Second thing'),
-    [`${ROOT}/a/asks.jsonl`]: [
-      ask('live1', 'PROJ-1', 'Stop PROJ-1?'),
-      ask('done1', 'PROJ-2', 'Answered question'),
-      ask('gone1', null, 'Dropped question'),
-      JSON.stringify({ v: 1, event: 'drop', drops: 'gone1', reason: 'stale' }),
-      'not json',
-    ].join('\n') + '\n',
-    [`${ROOT}/a/decisions.jsonl`]: JSON.stringify({ v: 1, id: 'd1', event: 'decision', ask: 'done1' }) + '\n',
+  })
+  w.panel = panelOut({
+    away_asks: [
+      { id: 'live1', task: 'PROJ-1', question: 'Stop PROJ-1?' },
+      { id: 'bad', task: null },
+      'junk',
+    ],
   })
   w.scope = scopeOf(ACCOUNT_A)
   const clock = stub(on, w)
@@ -1539,22 +1550,128 @@ test('the queue tab lists queued owner asks above queued todos', async ($, on) =
   const first = all.findIndex(t => t.includes('? PROJ-1: Stop PROJ-1?'))
   expect(first).toBeGreaterThanOrEqual(0)
   expect(all.findIndex(t => t.includes('First thing'))).toBeGreaterThan(first)
-  expect(all.join('\n')).not.toContain('Answered question')
-  expect(all.join('\n')).not.toContain('Dropped question')
+  expect(all.filter(t => t.startsWith('? ')).map(t => t.trimEnd())).toEqual(['? PROJ-1: Stop PROJ-1?'])
 })
 
 test('an unreadable queue still lists queued owner asks', async ($, on) => {
   const w = newWorld({
     ...owner('a'),
     [`${ROOT}/a/queue.json`]: '{',
-    [`${ROOT}/a/asks.jsonl`]: JSON.stringify({ v: 1, event: 'ask', id: 'live1', task: null, question: 'Merge the batch?' }) + '\n',
   })
+  w.panel = panelOut({ away_asks: [{ id: 'live1', task: null, question: 'Merge the batch?' }] })
   const clock = stub(on, w)
   await boot($, clock)
   const ui = await pane($)
   const all = (await tabLines(ui, 'tab-queue')).join('\n')
   expect(all).toContain('queue unreadable')
   expect(all).toContain('Merge the batch?')
+})
+
+const blocked = (id: string, title: string) =>
+  task('a', id, { status: 'blocked', title, updated: iso(3000) })
+
+test('open requests join the Your call band and its count', async ($, on) => {
+  const w = newWorld({ ...owner('a'), ...blocked('ya', 'Blocked thing') })
+  w.panel = panelOut({
+    requests: [
+      { id: 'r1', task: 'ya', text: 'Pick a database', ts: 'x' },
+      { id: 'r2', task: null, text: 'Approve budget', ts: 'x' },
+      { id: 'r3', task: 'ya' },
+    ],
+  })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  const ui = await pane($)
+  const all = await lines(ui)
+  expect(await headers(ui)).toEqual(['Your call (3)'])
+  const band = all.slice(all.findIndex(t => t.includes('Your call (3)')))
+  expect(band[1]).toContain('Blocked thing')
+  expect(band[2].trimEnd()).toBe('? ya: Pick a database')
+  expect(band[3].trimEnd()).toBe('? repo: Approve budget')
+  expect((await ui.findAll({ type: 'Text' })).find((t: any) => t.text.startsWith('? ya')).props.color).toBe('yellow')
+  expect(w.panelRuns[0].slice(2)).toEqual(['memory', 'panel', '--repo-slug', 'a'])
+})
+
+test('a request with no task row still draws the Your call band', async ($, on) => {
+  const w = newWorld({ ...owner('a'), ...task('a', 'aw', { title: 'Doing work', workers: [worker({ started_ns: ns(30) })] }) })
+  w.panel = panelOut({ requests: [{ id: 'r1', task: null, text: 'Approve budget', ts: 'x' }] })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  expect(await headers(await pane($))).toEqual(['Your call (1)', 'Agents working (1)'])
+})
+
+test('task rows show the newest link kind as a safe https link', async ($, on) => {
+  const w = newWorld({ ...owner('a'), ...blocked('ya', 'Blocked thing'), ...blocked('yb', 'Other thing') })
+  w.panel = panelOut({
+    links: {
+      repo: [],
+      tasks: {
+        ya: [
+          { id: 'l2', kind: 'pr', url: 'https://example.com/pr/2', title: 'PR two' },
+          { id: 'l1', kind: 'doc', url: 'https://example.com/doc', title: 'Doc' },
+        ],
+        yb: [{ id: 'l3', kind: 'doc', url: 'javascript:alert(1)', title: 'Bad' }],
+      },
+    },
+  })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  const ui = await pane($)
+  const byText = Object.fromEntries((await ui.findAll({ type: 'Link' })).map((l: any) => [labelOf(l), hrefOf(l)]))
+  expect(byText.pr).toBe('https://example.com/pr/2')
+  expect(byText.doc).toBeUndefined()
+  const all = await lines(ui)
+  expect(all.find(t => t.includes('Other thing'))).toMatch(/doc\s/)
+  expect(all.join('\n')).not.toContain('javascript:')
+})
+
+test('no link cell draws when no task row has a link', async ($, on) => {
+  const w = newWorld({ ...owner('a'), ...blocked('ya', 'Blocked thing') })
+  w.panel = panelOut({ links: { repo: [], tasks: { other: [{ id: 'l', kind: 'pr', url: 'https://e.com/x', title: 't' }] } } })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  expect(await (await pane($)).findAll({ type: 'Link' })).toEqual([])
+})
+
+test('the header lists up to three safe repo link titles', async ($, on) => {
+  const w = newWorld({ ...owner('a') })
+  const repo = (id: string, url: string, title: string) => ({ id, kind: 'doc', url, title })
+  w.panel = panelOut({
+    links: {
+      repo: [
+        repo('1', 'https://e.com/1', 'One'), repo('2', 'http://e.com/2', 'Plain http'),
+        repo('3', 'https://e.com/3', 'Three'), repo('4', 'https://e.com/4', 'Four'),
+        repo('5', 'https://e.com/5', 'Five'),
+      ],
+      tasks: {},
+    },
+  })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  const ui = await pane($)
+  const links = await ui.findAll({ type: 'Link' })
+  expect(links.map(labelOf)).toEqual(['One', 'Three', 'Four'])
+  expect(links.map(hrefOf)).toEqual(['https://e.com/1', 'https://e.com/3', 'https://e.com/4'])
+  expect((await lines(ui))[1]).toBe('One | Three | Four')
+})
+
+test('malformed panel entries drop and a failed run keeps the previous panel', async ($, on) => {
+  const w = newWorld({ ...owner('a'), ...blocked('ya', 'Blocked thing') })
+  w.panel = panelOut({
+    away_asks: 'nope',
+    requests: [{ id: 'r1', task: 7, text: 'Keep me', ts: 'x' }, { id: 'r2', task: 'ya', text: 5, ts: 'x' }, null],
+    links: 'bad',
+  })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  const ui = await pane($)
+  expect(await headers(ui)).toEqual(['Your call (2)'])
+  expect((await lines(ui)).filter(t => t.startsWith('? ')).map(t => t.trimEnd())).toEqual(['? repo: Keep me'])
+  for (const bad of [{ exitCode: 1, stdout: '', stderr: 'boom' }, 'reject', { exitCode: 0, stdout: '{', stderr: '' }] as const) {
+    w.panel = bad
+    await clock.advance(15000)
+    expect(await headers(ui)).toEqual(['Your call (2)'])
+  }
 })
 
 test('an empty or missing queue draws no queue rows', async ($, on) => {
