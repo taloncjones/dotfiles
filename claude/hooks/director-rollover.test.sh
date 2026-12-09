@@ -2027,7 +2027,7 @@ PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-so
 chmod 0600 "$RD/memory.sqlite3"
 test "$rc" = 1
 tail -n 1 "$FX/o" | grep -q '^rollover: carry notes not saved; this session keeps the lease$'
-grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (.*)$' "$FX/e"
+grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (memory: store write failed (attempt to write a readonly database))$' "$FX/e"
 if grep -q '^pane run ' "$FX/herdr.log"; then exit 1; fi
 grep -qx 'pane close w9:p2' "$FX/herdr.log"
 test ! -e "$RD/rollover-pending.json"
@@ -2076,7 +2076,7 @@ PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-so
 chmod 0600 "$RD/memory.sqlite3" 2>/dev/null || true
 test "$rc" = 1
 tail -n 1 "$FX/o" | grep -q '^rollover: carry notes not saved; this session keeps the lease$'
-grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (.*)$' "$FX/e"
+grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (memory: store missing after migration; see state-layout.md recovery)$' "$FX/e"
 if grep -q '^pane run ' "$FX/herdr.log"; then exit 1; fi
 grep -qx 'pane close w9:p2' "$FX/herdr.log"
 test ! -e "$RD/rollover-pending.json"

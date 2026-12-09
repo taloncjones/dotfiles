@@ -22,6 +22,7 @@ import urllib.parse
 from pathlib import Path
 
 STORE_NAME = "memory.sqlite3"
+ROLLOVER_PROMPT = "resume director"  # successor launch prompt; never an owner message
 MARKER_NAME = "decisions.migrated"
 LEGACY_NAME = "decisions.jsonl"
 SCHEMA_VERSION = "1"
@@ -196,13 +197,16 @@ def _build(rd):
     tmp = rd / f"{STORE_NAME}.tmp-{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.close(fd)
-    conn = _open(tmp)
     try:
-        conn.executescript("BEGIN;" + SCHEMA)
-        conn.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
-        conn.execute("COMMIT")
-    finally:
-        conn.close()
+        conn = _open(tmp)
+        try:
+            conn.executescript("BEGIN;" + SCHEMA)
+            conn.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise StoreError(f"store build failed ({exc})") from exc
     fd = os.open(str(tmp), os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -405,6 +409,8 @@ def filtered_message(text):
     if not text.strip():
         return True
     if text.startswith(("herdr-wake v=1 ", "<task-notification>")):
+        return True
+    if text.strip() == ROLLOVER_PROMPT:
         return True
     return re.fullmatch(r"/[A-Za-z][A-Za-z0-9:_-]*", text.strip()) is not None
 

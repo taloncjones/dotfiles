@@ -353,8 +353,8 @@ off; an unparseable file reads as on. It gates only whether `next` prints
 characters (newlines allowed), `options` of 0 or 2-4 labels, `recommendation`, `action` or null)
 is written by `queue-ask`. `event: drop` (`drops: <ask id>`, `reason`
 `stale`, `withdrawn` or `superseded`) is written by `drop-ask` and by a
-superseding `queue-ask`. `answer-ask` writes one `decisions.jsonl` record in
-`note-decision`'s shape plus `"ask": <ask id>`. A live ask has no drop and no
+superseding `queue-ask`. `answer-ask` writes one decision record to the
+memory store in `note-decision`'s shape plus `"ask": <ask id>`. A live ask has no drop and no
 decision (retired or not) naming it. Readers skip unparseable lines. The
 fleet panel's Queue tab lists live asks.
 
@@ -365,7 +365,7 @@ owner approved the exact line) and read by `checkin` and `next`. One record
 per relay: `{"v": 1, "event": "relay", "id", "ts", "source": "owner",
 "via": "ceo", "task": <id|null>, "ask": <id|null>, "text": <one line of at
 most 500 characters>, "draft": <8 hex digest>, "session"}`. A relay is
-pending until a `decisions.jsonl` record carries `relay: <id>`; `take-relay`
+pending until a memory-store decision record carries `relay: <id>`; `take-relay`
 writes that record. Readers skip a torn tail, a line that does not parse and
 a record without a string `id` or a one-line `text`; a link or non-regular
 file reads as unreadable and check-in prints `unreadable-record relays.jsonl`.

@@ -226,6 +226,40 @@ test -z "$(python3 "$REPO_ROOT/claude/hooks/director_memory.py" < "$FX/p.json")"
 test "$(sq 'SELECT COUNT(*) FROM messages')" = 2
 SH
 
+check "mem: hook skips the rollover launch prompt" <<'SH'
+python3 -c '
+import json, os
+print(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "resume director",
+                  "session_id": "'$S'", "cwd": os.environ["FX_REPO"]}))' > "$FX/p.json"
+out=$(HERDR_ENV=1 python3 "$REPO_ROOT/claude/hooks/director_memory.py" < "$FX/p.json")
+test -z "$out"
+test ! -e "$RD/memory.sqlite3"
+SH
+
+check "mem: first store build failure is a StoreError" <<'SH'
+python3 - <<'PY'
+import os, sqlite3, sys
+sys.path.insert(0, os.environ["REPO_ROOT"] + "/claude/hooks")
+import herdr_memory as m, tempfile
+rd = tempfile.mkdtemp()
+real = sqlite3.connect
+def boom(*a, **k):
+    raise sqlite3.OperationalError("database or disk is full")
+m.sqlite3.connect = boom
+try:
+    m._build(rd)
+except m.StoreError as exc:
+    assert "disk is full" in str(exc), exc
+else:
+    raise SystemExit("no StoreError")
+import importlib.util
+spec = importlib.util.spec_from_file_location("core", os.environ["REPO_ROOT"] + "/claude/hooks/herdr_orch_core.py")
+core = importlib.util.module_from_spec(spec); spec.loader.exec_module(core)
+m.sqlite3.connect = boom
+assert core.append_carry_decisions(tempfile.mkdtemp(), "note", "b1", "s", 1) is False
+PY
+SH
+
 check "mem: hook warns and exits 0 when capture fails" <<'SH'
 cap "first" >/dev/null
 mv "$RD/memory.sqlite3" "$RD/real.sqlite3"

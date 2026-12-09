@@ -5881,7 +5881,7 @@ def _adopt_rollover(ns) -> int:
     return 0
 
 
-ROLLOVER_PROMPT = "resume director"  # a user-turn prompt that is not the owner (away-mode.md)
+ROLLOVER_PROMPT = memory.ROLLOVER_PROMPT  # a user-turn prompt that is not the owner (away-mode.md)
 
 
 def rollover_launch(scope_kind, model=None, effort=None):
