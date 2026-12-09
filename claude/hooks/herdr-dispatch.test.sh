@@ -6407,6 +6407,100 @@ def test_dispatch_gate_ship_refuses_a_task_that_is_not_reviewed():
         fx.close()
 
 
+LIGHT_FLOW = {"v": 1, "full_paths": ["guard.py"], "full_suite": "true"}
+
+
+def light_ready(fx, full_paths=None):
+    """A completed task one commit ahead of an origin/main that holds the dev-flow file."""
+    git = ["git", "-C", str(fx.repo)]
+    flow = dict(LIGHT_FLOW, full_paths=full_paths or LIGHT_FLOW["full_paths"])
+    path = fx.repo / ".claude" / "herdr-dev-flow.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(flow))
+    subprocess.run([*git, "add", "-f", ".claude/herdr-dev-flow.json"], check=True)
+    subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-qm", "flow"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    return review_ready(fx)
+
+
+def accept_light(fx):
+    env = {**fx.env, "PATH": str(fx.root) + os.pathsep + fx.env["PATH"]}
+    return herdr_dispatch.accept_light(
+        repo_slug=fx.slug, repo_path=str(fx.repo), runtime="claude", task_id="td-a",
+        session="S", fence=1, herdr_cli=str(fx.bin), env=env)
+
+
+def test_accept_light_records_the_task_and_settles_the_implementer_promoted_exits_3():
+    fx = Fixture()
+    settled = []
+    original = herdr_dispatch.settle
+    herdr_dispatch.settle = lambda **kw: settled.append(kw["launch_id"]) or {"status": "settled"}
+    try:
+        head, _focus = light_ready(fx)
+        out = accept_light(fx)
+        task = json.loads(fx.task_file.read_text())
+        assert task["status"] == "reviewed" and task["review_head_sha"] == head, task
+        assert task["light_accept"]["head"] == head, task
+        assert out["status"] == "light-accepted" and out["head"] == head and out["dirty"] == "no", out
+        assert settled == ["I"] and out["settle"] == [{"launch_id": "I", "status": "settled"}], (settled, out)
+        again = accept_light(fx)
+        assert again["status"] == "light-accepted" and settled == ["I", "I"], (again, settled)
+        assert json.loads(fx.task_file.read_text()) == task, "a replay writes nothing"
+    finally:
+        herdr_dispatch.settle = original
+        fx.close()
+    fx = Fixture()
+    settled.clear()
+    herdr_dispatch.settle = lambda **kw: settled.append(kw["launch_id"]) or {"status": "settled"}
+    try:
+        light_ready(fx, full_paths=["feature.txt"])
+        before = fx.task_file.read_text()
+        out = accept_light(fx)
+        assert out["status"] == "promoted" and out["reasons"], out
+        assert "feature.txt" in out["reasons"][0] and settled == [], (out, settled)
+        assert fx.task_file.read_text() == before
+        assert herdr_dispatch_cli.main(["accept-light", "--repo-slug", fx.slug, "--repo-path",
+                                        str(fx.repo), "--task-id", "td-a", "--session", "S",
+                                        "--fence", "1"]) in (2, 3)
+    finally:
+        herdr_dispatch.settle = original
+        fx.close()
+
+
+def test_dispatch_gate_ship_refuses_a_light_task_whose_acceptance_no_longer_holds():
+    fx = Fixture()
+    calls = []
+    originals = {n: getattr(herdr_dispatch, n) for n in GATE_FNS}
+    herdr_dispatch._gate_split = lambda *a: calls.append("split") or "w1:p9"
+    herdr_dispatch.launch = lambda **kw: calls.append(("launch", kw)) or {"status": "launched", "launch_id": "ship-td-a-dddddddddddd"}
+    herdr_dispatch.settle = lambda **kw: {"status": "settled"}
+    renders = []
+    herdr_dispatch._core_step = ship_render(originals["_core_step"], fx, renders)
+    try:
+        head, focus = light_ready(fx)
+        base = json.loads(fx.task_file.read_text())["base_sha"]
+        task = json.loads(fx.task_file.read_text())
+        mark = {"head": head, "merge_base": base, "dev_flow_sha256": "0" * 64, "ts": "t"}
+        task.update(status="reviewed", review_head_sha=head, light_accept=mark)
+        for label, edit in (("full designation", {"dev_tier": "full"}),
+                            ("stale marker head", {"light_accept": dict(mark, head="f" * 40)})):
+            fx.task_file.write_text(json.dumps({**task, **edit}))
+            try:
+                run_gate(fx, "ship", focus)
+                raise AssertionError(f"{label} shipped")
+            except herdr_dispatch.DispatchError as exc:
+                assert "light acceptance does not hold" in str(exc), (label, exc)
+            assert calls == [] and renders == [], (label, calls, renders)
+        fx.task_file.write_text(json.dumps(task))
+        out = run_gate(fx, "ship", focus)
+        assert out["status"] == "dispatched" and "launch" in [c[0] for c in calls if isinstance(c, tuple)], out
+    finally:
+        for name, fn in originals.items():
+            setattr(herdr_dispatch, name, fn)
+        fx.close()
+
+
 def test_dispatch_gate_ship_refuses_a_working_pinned_agent():
     fx = Fixture()
     originals = {n: getattr(herdr_dispatch, n) for n in GATE_FNS}
@@ -8140,6 +8234,8 @@ for name, test in (
     ("dispatch-gate ship: a stopped run refuses a delta tier", test_dispatch_gate_ship_stopped_run_refuses_a_delta_tier),
     ("dispatch-gate ship: a recorded handoff spends no budget", test_dispatch_gate_ship_after_a_recorded_handoff_spends_no_budget),
     ("dispatch-gate ship refuses a task that is not reviewed", test_dispatch_gate_ship_refuses_a_task_that_is_not_reviewed),
+    ("accept-light records the task and settles the implementer; promoted exits 3", test_accept_light_records_the_task_and_settles_the_implementer_promoted_exits_3),
+    ("dispatch-gate ship refuses a light task whose acceptance no longer holds", test_dispatch_gate_ship_refuses_a_light_task_whose_acceptance_no_longer_holds),
     ("dispatch-gate ship refuses a working pinned agent", test_dispatch_gate_ship_refuses_a_working_pinned_agent),
     ("dispatch-gate ship refuses an unknown pinned agent state", test_dispatch_gate_ship_refuses_when_herdr_cannot_say_the_pinned_agent_state),
     ("dispatch-gate ship: a render failure leaves ship_relaunch_head unchanged", test_dispatch_gate_ship_render_failure_leaves_the_budget_unspent),

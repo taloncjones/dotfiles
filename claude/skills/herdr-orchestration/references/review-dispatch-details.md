@@ -150,3 +150,42 @@ compares `review_head_sha` against live HEAD, so a leftover value equal to HEAD
 would wrongly suppress the re-dispatch). This recovers every "branch advanced"
 case from whichever review state the task was in, so no review state is ever
 permanently stranded -- the next check-in corrects it.
+
+## Light dev tier
+
+A repo with `.claude/herdr-dev-flow.json` at the task's merge base has two
+development tiers, chosen from the changed paths (owner decision
+`51b181b912cf`). The light tier is the default and has no task review. The
+full tier (any path on the file's `full_paths`, any co-review gate or CI
+path, or `dev_tier: "full"` on the task) keeps the PRD, the task review and
+the re-review after a repair. Both tiers keep the full-suite run before the
+worker's commit, CI and the final co-review gate.
+
+- Decision: at each completion `checkin` reports `accept-light` when
+  `dev-tier` returns `light` for the live HEAD, else `dispatch-review`. The
+  verb recomputes the tier inside its transaction against the commit OIDs it
+  captured, so a later commit or dirty tree cannot ship on it.
+- Acceptance: `accept-light` writes `status: reviewed`,
+  `review_head_sha: <head>` and a `light_accept` marker; no review record
+  exists. `ship_pending`, `dispatch-gate --phase ship` and `merge-ready` read
+  no review record and run unchanged; the ship gate adds a `confirm-light`
+  check and refuses with `light acceptance does not hold`.
+- Promotion: a light task whose diff reaches a full-tier path exits
+  `accept-light` with status `promoted` and gets a task review (and a
+  re-review after a repair), without a plan phase.
+- Repair: a ship gate `CHANGES` writes `changes-requested`; the repair moves
+  HEAD, `stale-review-reset` clears the pin and drops `light_accept`, and the
+  next completion re-enters the tier choice. A light repair goes straight
+  back to `accept-light`; a full repair gets a fresh task review.
+- Full-suite step: `render-brief` fills `<full-suite-step>` in the implement
+  and repair close block from the file's `full_suite` at the merge base (run
+  it before each commit, emit `completed` only when it exits 0); an absent
+  file renders nothing and an invalid file refuses the brief.
+- Revoke: to put an accepted task on the full tier, write it `completed`
+  with `review_head_sha` null and `dev_tier: "full"` in one `write-task`.
+
+## Verify-contract exits
+
+Moved from SKILL.md section 4, contract gate.
+
+Exit 2 (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an integrity halt: surface it and stop advancing this task; never dispatch review, never re-pin to clear it. Exit 3 (contract file missing) tries one recovery first: in the parent directory of the task's frozen spec (`plan_artifacts` entry with `kind: spec`), find the `contract-*.json` whose sha256 equals `contract_sha256`; exactly one match -> copy it byte-for-byte to `<worktree>/<contract_path>` (an ignored path outside the orchestrator edit guard's guarded set), re-read the sha, and re-run this gate once; no `plan_artifacts` (mech task) or no match -> the same integrity halt. Exit 5 fires only on a valid record lacking pin fields -- the grandfather path (task predates contracts): warn `[WARNING] no contract pinned (pre-contract task)` and treat this gate as passed.

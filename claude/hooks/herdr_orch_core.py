@@ -1102,6 +1102,22 @@ def _brief_ship_values(rd, record, ns, head, blocks, config):
             "ship_report": str(rd / "tasks" / f"{task_id}.ship.md")}
 
 
+def _brief_full_suite_step(worktree, base_ref, head) -> str:
+    """The close step that runs the repo's full suite, from the dev-flow file at the
+    merge base; empty without the file. An invalid file refuses the brief."""
+    mb = _git(worktree, "merge-base", base_ref, head)
+    _raw, obj = dev_flow_at(worktree, mb) if mb else (None, None)
+    if _raw is None:
+        return ""
+    error = dev_flow_error(obj)
+    _require(error is None, f"{DEV_FLOW_PATH} at the merge base is invalid: {error}")
+    suite = obj.get("full_suite")
+    if not suite:
+        return ""
+    return (f"\n   Before each commit, run `{suite}`; commit and emit `completed` only when it "
+            "exits 0.")
+
+
 def render_brief(rd, record, ns, repo_root):
     """(agent, brief text) for ns.phase; refuses through _require."""
     spec = BRIEF_PHASES.get(ns.phase)
@@ -1163,6 +1179,7 @@ def render_brief(rd, record, ns, repo_root):
         "account_payload": str(rd),
         "findings_path": str(rd / "artifacts" / task_id / "review-<launch_id>" / "findings.md"),
         "fast-path-line": "",
+        "full-suite-step": _brief_full_suite_step(worktree, record["base_ref"], head),
         "prd-cap": str(ns.prd_cap or 2),
         "artifact-class": ns.artifact_class or "",
     }
@@ -4012,6 +4029,155 @@ def should_dispatch_review(task, head_sha) -> bool:
     return task.get("review_head_sha") != head_sha
 
 
+DEV_FLOW_PATH = ".claude/herdr-dev-flow.json"
+DEV_FLOW_KEYS = frozenset({"v", "full_paths", "full_suite"})
+DEV_FLOW_BAD_CHARS = re.compile(r"[\s*?\[]")
+
+
+def dev_flow_error(obj):
+    """None for a valid dev-flow object, else the first reason it is invalid."""
+    if not isinstance(obj, dict):
+        return "dev-flow file is not a JSON object"
+    extra = sorted(set(obj) - DEV_FLOW_KEYS)
+    if extra:
+        return f"unknown key {extra[0]!r}"
+    if type(obj.get("v")) is not int or obj["v"] != 1:
+        return "v must be 1"
+    paths = obj.get("full_paths")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
+        return "full_paths must be a list of 1 to 200 entries"
+    for entry in paths:
+        if not isinstance(entry, str) or not entry or DEV_FLOW_BAD_CHARS.search(entry):
+            return f"invalid full_paths entry {entry!r}"
+        if entry.startswith("/") or any(seg in ("", "..") for seg in entry.removesuffix("/").split("/")):
+            return f"invalid full_paths entry {entry!r}"
+    if "full_suite" in obj:
+        suite = obj["full_suite"]
+        if not isinstance(suite, str) or not 1 <= len(suite) <= 200 or re.search(r"[\r\n]", suite):
+            return "full_suite must be a one-line string of 1 to 200 characters"
+    return None
+
+
+def dev_flow_at(worktree, merge_base):
+    """(file bytes, parsed object) of the dev-flow file at a commit, or (None, None) when absent."""
+    try:
+        text = context_git(worktree, "show", f"{merge_base}:{DEV_FLOW_PATH}")
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    try:
+        return text.encode("utf-8"), json.loads(text)
+    except ValueError:
+        return text.encode("utf-8"), text
+
+
+def dev_tier(worktree, base_ref, paths=None, designated=None, base_sha=None) -> dict:
+    """The development tier of a branch: `light` only when the dev-flow file at
+    the merge base is valid and no changed path reaches a full-tier entry or a
+    co-review blocking-class path. Every failure is `full`. Refs resolve to
+    commit OIDs once, at entry. A task's recorded `base_sha` replaces the merge
+    base with the director-written commit, because a worker can move the local
+    `origin/<branch>` ref; it must be an ancestor of HEAD."""
+    head = _git(worktree, "rev-parse", "--verify", "HEAD^{commit}")
+    base = (_git(worktree, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
+            if isinstance(base_ref, str) and base_ref else None)
+    mb = _git(worktree, "merge-base", base, head) if head and base else None
+    result = {"tier": "full", "reasons": [], "head": head, "merge_base": mb}
+    if base_sha is not None:
+        anchored = (isinstance(base_sha, str) and SHA40_RE.fullmatch(base_sha) and head
+                    and _git_ancestor(worktree, base_sha, head) == "yes")
+        if not anchored:
+            return full_reason(result, "task base_sha is not an ancestor of HEAD")
+        mb = result["merge_base"] = base_sha
+
+    def full(reason):
+        return full_reason(result, reason)
+
+    if designated == "full":
+        return full("task designated full")
+    if not mb:
+        return full("merge base is unreadable")
+    raw, obj = dev_flow_at(worktree, mb)
+    if raw is None:
+        return full(f"{DEV_FLOW_PATH} is absent at the merge base")
+    error = dev_flow_error(obj)
+    if error:
+        return full(f"{DEV_FLOW_PATH} is invalid: {error}")
+    if paths is None:
+        listed = _git(worktree, "diff", "--no-renames", "--name-only", "-z", mb, head)
+        if listed is None:
+            return full("changed paths are unreadable")
+        paths = [p for p in listed.split("\0") if p]
+    if not paths:
+        return full("the changed path list is empty")
+    change_class = _co_review_module("change_class")
+    gate, blocking = change_class.path_class, change_class.BLOCKING_CLASSES
+    hits = [p for p in paths
+            if any(p.startswith(e) if e.endswith("/") else p == e for e in obj["full_paths"])
+            or gate(p) in blocking]
+    if hits:
+        shown = hits[:5] + ([f"and {len(hits) - 5} more"] if len(hits) > 5 else [])
+        result["reasons"] = [f"full-tier path: {p}" if i < 5 else p for i, p in enumerate(shown)]
+        return result
+    result["tier"] = "light"
+    return result
+
+
+def full_reason(result, reason) -> dict:
+    result["reasons"] = [reason]
+    return result
+
+
+def confirm_light_reason(task, head, worktree=None):
+    """None when a light acceptance holds at `head`, else one reason."""
+    mark = task.get("light_accept") if isinstance(task, dict) else None
+    if not isinstance(mark, dict):
+        return "no light acceptance recorded"
+    if task.get("status") != "reviewed":
+        return f"task status is {task.get('status')!r}, not reviewed"
+    if not (head and task.get("review_head_sha") == head and mark.get("head") == head):
+        return "the acceptance pin does not equal the live head"
+    wt = worktree or task.get("worktree")
+    live = _git(wt, "rev-parse", "HEAD") if isinstance(wt, str) and wt else None
+    if live != head:
+        return "the worktree head moved since the acceptance"
+    tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"),
+                    base_sha=task.get("base_sha"))
+    if tier["tier"] != "light":
+        return "tier is now full: " + "; ".join(tier["reasons"])
+    return None
+
+
+def apply_dev_tier(rec, prior) -> None:
+    """Keep dev_tier sticky: `full` is inherited, never removed or changed, and
+    never held with a light_accept marker."""
+    prior_rec = prior if isinstance(prior, dict) else {}
+    if "dev_tier" not in rec and "dev_tier" in prior_rec:
+        rec["dev_tier"] = prior_rec["dev_tier"]
+    if "dev_tier" in rec:
+        _require(rec["dev_tier"] == "full", 'dev_tier may only be "full"')
+    _require("dev_tier" not in prior_rec or rec.get("dev_tier") == prior_rec["dev_tier"],
+             "dev_tier full is sticky; it cannot be removed or changed")
+    _require(not (rec.get("dev_tier") == "full" and LIGHT_ACCEPT_KEY in rec),
+             "a full designation needs the task reset to completed first")
+
+
+LIGHT_ACCEPT_KEY = "light_accept"
+
+
+def apply_light_accept(rec, prior) -> None:
+    """Keep light_accept single-writer (accept-light), the apply_review_carry rule."""
+    prior_rec = prior if isinstance(prior, dict) else {}
+    if rec.get("review_head_sha") != prior_rec.get("review_head_sha"):
+        rec.pop(LIGHT_ACCEPT_KEY, None)
+        return
+    if LIGHT_ACCEPT_KEY not in rec:
+        if LIGHT_ACCEPT_KEY in prior_rec:
+            rec[LIGHT_ACCEPT_KEY] = prior_rec[LIGHT_ACCEPT_KEY]
+        return
+    _require(LIGHT_ACCEPT_KEY in prior_rec and rec[LIGHT_ACCEPT_KEY] == prior_rec[LIGHT_ACCEPT_KEY],
+             "light_accept is written only by accept-light")
+
+
 REVIEW_SECS_PER_FILE = 20
 REVIEW_GRACE_SECS = 600
 REVIEW_DEADLINE_DEFAULTS = {"deadline_floor_secs": 900, "deadline_ceiling_secs": 3600}
@@ -4132,6 +4298,7 @@ def checkin_rules(f):
         ("confirm-review", f.get("reviewed") and status != "reviewed"),
         ("changes-requested", f.get("review_correlates") and not f.get("reviewed")
                               and status != "changes-requested"),
+        ("accept-light", f.get("accept_light")),
         ("dispatch-review", f.get("dispatch_review")),
         # A completion at the head already under review is not new work.
         ("confirm-completion", f.get("completed") and status != "completed"
@@ -4185,6 +4352,7 @@ def pending_action(f) -> str:
 NEXT_ACTIONS = {
     "confirm-plan": ("run", "advance"),
     "confirm-review": ("run", "accept-review"),
+    "accept-light": ("run", "accept-light"),
     "exit-idle-worker": ("run", "settle"),
     "close-idle": ("run", "close-idle"),
     "reprompt-stalled": ("run", "reprompt"),
@@ -4660,6 +4828,11 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
                          and stop["launch_id"] == done.get("launch_id")
                          and stop["ts"] == done.get("ts"))
 
+    review_due = bool(head and should_dispatch_review(task, head))
+    accept_light = bool(review_due and dev_tier(
+        worktree, task.get("base_ref"), designated=task.get("dev_tier"),
+        base_sha=task.get("base_sha"))["tier"] == "light")
+
     facts = {
         "task_id": tid, "status": status, "ws": ws, "live": live,
         "head": head, "ahead": ahead, "dirty": dirty,
@@ -4672,7 +4845,8 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
         "review_stale": review_stale, "review_at_head": review_at_head,
         "review_carry_due": review_carry_due,
         "review_pin_orphaned": review_pin_orphaned,
-        "dispatch_review": bool(head and should_dispatch_review(task, head)),
+        "dispatch_review": review_due and not accept_light,
+        "accept_light": accept_light,
         "mech_unsettled": mech_unsettled,
         "plan_advanced": any(isinstance(w, dict) and w.get("phase") == "implement"
                              for w in workers),
@@ -5335,6 +5509,9 @@ def row_settlement(task, index, *, done, review, head, payload_root, ship_report
             and type(started) is int and ship_report >= started):
         return "ship-report"
     if phase == "implement" and status == "reviewed":
+        mark = task.get(LIGHT_ACCEPT_KEY)
+        if isinstance(mark, dict) and head and mark.get("head") == task.get("review_head_sha") == head:
+            return "light-accepted"
         reviews = [w for w in later if w.get("phase") == "review"]
         if reviews and head and is_reviewed(task, review, head, reviews[-1].get("workspace_id")):
             return "review-approved"
@@ -5805,6 +5982,50 @@ def _carry_review(ns) -> int:
                              hashlib.sha256(audit_data).hexdigest())
     finally:
         os.close(lock_fd)
+
+
+def _accept_light(ns) -> int:
+    """accept-light: record a completed light-tier task as reviewed with no task
+    review. Exit 1 stale fence, 2 precondition refused, 3 tier is full."""
+    _require(valid_repo_slug(ns.repo_slug), "invalid repo-slug")
+    _require(valid_task_id(ns.task_id), "invalid task-id")
+    rd = repo_dir(ns.repo_slug)
+    tf = rd / "tasks" / f"{ns.task_id}.json"
+    _require(contained(tf, state_root()), "escapes state root")
+    with owner_transaction(rd) as tx:
+        if not tx.check(ns.session, ns.fence):
+            print("owner: stale-fence")
+            return 1
+        try:
+            task = json.loads(read_payload_text(tf))
+        except (OSError, ValueError):
+            task = None
+        _require(isinstance(task, dict), "no readable task record")
+        wt = task.get("worktree")
+        _require(isinstance(wt, str) and Path(wt).is_dir(), "task worktree is missing")
+        _require(task.get("status") == "completed", "task is not completed")
+        _require(task.get("review_head_sha") is None, "task already has a review pin")
+        head = _git(wt, "rev-parse", "HEAD")
+        _require(bool(head), "cannot read the worktree HEAD")
+        _require(_git(wt, "--no-optional-locks", "status", "--porcelain") == "",
+                 "worktree is dirty or unreadable")
+        _require(_git_ancestor(wt, task.get("base_sha"), head) == "yes", "HEAD is not ahead of base_sha")
+        tier = dev_tier(wt, task.get("base_ref"), designated=task.get("dev_tier"),
+                        base_sha=task.get("base_sha"))
+        _require(tier["head"] == head, "HEAD moved during the tier check")
+        if tier["tier"] != "light":
+            print(json.dumps({"status": "promoted", "reasons": tier["reasons"]}, sort_keys=True))
+            return 3
+        raw, _obj = dev_flow_at(wt, tier["merge_base"])
+        rec = dict(task)
+        rec.update(status="reviewed", review_head_sha=head, note=(
+            f"light tier accepted at {head[:7]}: no task review; co-review and CI gate the merge"))
+        rec[LIGHT_ACCEPT_KEY] = {"head": head, "merge_base": tier["merge_base"],
+                                 "dev_flow_sha256": hashlib.sha256(raw).hexdigest(), "ts": now_iso()}
+        _require_record_within_reader_limit(rec)
+        write_json_atomic(tf, rec)
+    print(json.dumps({"status": "light-accepted", "task_id": ns.task_id, "head": head}, sort_keys=True))
+    return 0
 
 
 def _resume_owner(ns) -> int:
@@ -7284,6 +7505,13 @@ def _main(argv=None) -> int:
     add("confirm-completion", "--task-id", "--workspace", "--head-sha")
     add("confirm-review", "--task-id", "--workspace", "--head-sha")
     add("carry-review", "--task-id", fenced=True)
+    add("accept-light", "--task-id", fenced=True)
+    add("confirm-light", "--task-id", "--head-sha")
+    dt = sub.add_parser("dev-tier")
+    dt.add_argument("--worktree", required=True)
+    dt.add_argument("--base-ref", required=True)
+    dt.add_argument("--path", action="append", default=None)
+    dt.add_argument("--designated", choices=("full",), default=None)
     cp = add("confirm-plan", "--task-id", "--workspace", "--head-sha")
     cp.add_argument("--payload-root", default=None)
     w = add("watch")
@@ -7345,6 +7573,10 @@ def _main(argv=None) -> int:
     ak.add_argument("--workspaces-json", default=None)
     ns = ap.parse_args(argv)
 
+    if ns.cmd == "dev-tier":
+        print(json.dumps(dev_tier(ns.worktree, ns.base_ref, paths=ns.path, designated=ns.designated),
+                         sort_keys=True))
+        return 0
     if ns.cmd == "resume-owner":
         return _resume_owner(ns)
     if ns.cmd == "adopt-rollover":
@@ -7461,6 +7693,23 @@ def _main(argv=None) -> int:
         return _set_queue(ns)
     if ns.cmd == "carry-review":
         return _carry_review(ns)
+    if ns.cmd == "accept-light":
+        return _accept_light(ns)
+    if ns.cmd == "confirm-light":
+        _require(valid_repo_slug(ns.repo_slug), "invalid repo-slug")
+        _require(valid_task_id(ns.task_id), "invalid task-id")
+        tf = repo_dir(ns.repo_slug) / "tasks" / f"{ns.task_id}.json"
+        _require(contained(tf, state_root()), "escapes state root")
+        try:
+            task = json.loads(read_payload_text(tf))
+        except (OSError, ValueError):
+            sys.stderr.write("[X] no readable task record\n")
+            return 1
+        reason = confirm_light_reason(task, ns.head_sha)
+        if reason is not None:
+            sys.stderr.write(f"[X] {reason}\n")
+            return 1
+        return 0
     if ns.cmd == "write-task":
         _require(not (ns.present and ns.binding is not None),
                  "--present is launcher scope only; drop it with --binding")
@@ -7491,6 +7740,8 @@ def _main(argv=None) -> int:
             else:
                 apply_retired_reviews(rec, prior, rec["workers"])
             apply_review_carry(rec, prior)
+            apply_light_accept(rec, prior)
+            apply_dev_tier(rec, prior)
             apply_review_dispatch(rec, prior, rec["workers"])
             apply_workspace_keys(rec, prior)
             _require_record_within_reader_limit(rec)
@@ -7519,6 +7770,8 @@ def _main(argv=None) -> int:
                  "a reset opens with no retired review launches")
         _require("reset_from" not in rec, "reset_from is set by the verb")
         _require(REVIEW_CARRY_KEY not in rec, "review_carry is written only by carry-review")
+        _require(LIGHT_ACCEPT_KEY not in rec, "light_accept is written only by accept-light")
+        _require(rec.get("dev_tier", "full") == "full", 'dev_tier may only be "full"')
         apply_review_dispatch(rec, PRIOR_ABSENT, [])
         for key in (WORKSPACE_CLOSED_KEY, WORKSPACE_ROOT_PANE_KEY):
             _require(key not in rec, f"{key} is written only by close-idle and reopen")
@@ -7539,6 +7792,9 @@ def _main(argv=None) -> int:
                 except (OSError, ValueError):
                     pass  # present but unreadable still counts as present
                 _require(False, "reset target has settlement records")
+            source = read_prior_task(tasks / f"{ns.task_id}.json")
+            if isinstance(source, dict) and source.get("dev_tier") == "full":
+                rec["dev_tier"] = "full"
             opened = {**rec, "workers": [], "reset_from": ns.task_id}
             _require_record_within_reader_limit(opened)
             create_payload_dir(tasks)

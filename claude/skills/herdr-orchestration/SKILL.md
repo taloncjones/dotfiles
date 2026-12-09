@@ -478,17 +478,9 @@ Correlate these independent facts, all keyed to the same `task_id`/
    resuming/re-briefing the implement worker, or Contract re-pin (`references/auto-actions.md`) -- never dispatch review. Exit 2
    (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an
    integrity halt: surface it and stop advancing this task; never dispatch
-   review, never re-pin to clear it. Exit 3 (contract file missing) tries
-   one recovery first: in the parent directory of the task's frozen spec
-   (`plan_artifacts` entry with `kind: spec`), find the `contract-*.json`
-   whose sha256 equals `contract_sha256`; exactly one match -> copy it
-   byte-for-byte to `<worktree>/<contract_path>` (an ignored path outside
-   the orchestrator edit guard's guarded set), re-read the sha, and re-run
-   this gate once; no `plan_artifacts` (mech task) or no match -> the same
-   integrity halt. Exit 5 fires
-   only on a valid record lacking pin fields -- the grandfather path (task
-   predates contracts): warn `[WARNING] no contract pinned (pre-contract
-task)` and treat this gate as passed. This gate augments facts 1-5; it
+   review, never re-pin to clear it. Exits 3 (contract file missing) and 5
+   (no pin fields): read `references/review-dispatch-details.md` ("Verify-contract
+   exits"). This gate augments facts 1-5; it
    never replaces them. Every `write-task` in sections 4-6 rewrites the FULL
    record -- always carry `contract_path`, `contract_sha256`, and
    `merge_check` forward from the prior record on every status transition.
@@ -537,6 +529,13 @@ failed launch leaves nothing to reset. Exit 3 names the step left
 
 Helper sessions a reviewer spawns, and which of them may emit: read
 `references/review-dispatch-details.md` before trusting any review-pane state.
+
+**Dev tiers.** `.claude/herdr-dev-flow.json` lists the full-tier paths; a repo
+without it is all full tier. When the check-in reports `accept-light` instead
+of `dispatch-review`, run the `python3 "$DISPATCH" accept-light` line `next`
+prints: it records `reviewed` with `light_accept` and no task review (exit 3
+`promoted`: a task review is due). A repair re-enters the choice at its next
+completion. Details: `references/review-dispatch-details.md` ("Light dev tier").
 
 1. Do not resume the implementer while review is pending. A `worktree open`
    here: `references/review-dispatch-details.md`.
@@ -627,6 +626,8 @@ tell the human before any phase advance; acceptance itself is unchanged
 
 ## 6. Surface task-local readiness -- only on `reviewed`
 
+A task with `light_accept` is ready when `status: reviewed` AND `python3 "$CORE" confirm-light --repo-slug <slug> --task-id <task_id> --head-sha <sha>` exits 0. Otherwise:
+
 A task has a completed task-local review only when `status: reviewed` AND
 `python3 "$CORE" confirm-review --repo-slug <slug> --task-id <task_id> --workspace <review_ws> --head-sha <sha>`
 exits 0 (`<sha>` is live HEAD via `git rev-parse HEAD`). That verb reads
@@ -668,7 +669,8 @@ director asks once before merging. Take `<owner/repo>` from
 `git -C <worktree> remote get-url origin`; `gh` takes no `-C`, so pass
 `--repo <owner/repo>`. When `ship.push` or `ship.pr` is false, report the
 branch as reviewed, park the task, and run none of the steps below.
-Otherwise, after `confirm-review` passes:
+Otherwise, after `confirm-review` passes (`confirm-light` for a task with
+`light_accept`):
 
 1. Push: `git -C <worktree> push -u origin <branch>:<branch>` (explicit
    refspec, never a bare push).
@@ -873,7 +875,8 @@ too.
 | in-progress/blocked                          | Stop hint + no done.json + no commits                                                                                                                                                                  | `paused`                                       | in-progress             | no        |
 | in-progress/blocked                          | Stop hint + `outcome: failed` or errored, no usable branch                                                                                                                                             | `failed`                                       | failed                  | yes       |
 | in-progress/blocked/completed                | workspace+worktree gone, no completion                                                                                                                                                                 | `abandoned`                                    | abandoned               | yes       |
-| completed                                    | human/orch dispatch (guard: not already dispatched for this `review_head_sha`)                                                                                                                         | `review-dispatched`                            | review-dispatched       | no        |
+| completed                                    | `accept-light` exit 0 (light dev tier at live HEAD; writes `light_accept`, no review record)                                                                                                           | `light-accepted`                               | reviewed                | no        |
+| completed                                    | full dev tier at live HEAD, by a full-tier path or `dev_tier: "full"` (guard: not already dispatched for this `review_head_sha`)                                                                       | `review-dispatched`                            | review-dispatched       | no        |
 | review-dispatched                            | exact review evidence at dispatched/live HEAD: `outcome: changes-requested`, blockers, or incomplete evidence (including a sized-review-deadline stop, then the section 5 step 6 re-dispatch question) | `changes-requested`                            | changes-requested       | no        |
 | review-dispatched                            | complete exact review evidence at dispatched/live HEAD: `outcome: approved` and zero blocking findings                                                                                                 | `reviewed`                                     | reviewed                | no        |
 | reviewed                                     | approval valid at `review_head_sha`; HEAD past it only by clean main merges (`carry-review` exit 0)                                                                                                    | (carry: re-pin at HEAD, set `review_carry`)    | reviewed                | no        |

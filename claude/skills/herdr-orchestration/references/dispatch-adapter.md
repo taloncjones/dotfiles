@@ -197,8 +197,8 @@ labelled.
 `python3 "$DISPATCH" dispatch-gate --repo-slug <slug> --repo-path <repo> --runtime <claude|codex> [--personal] --session <id> --fence <fence> --task-id <task> --phase review|ship --focus-file <file> [--tier full|delta] [--prior-handoff <ship.json>] [--owner-override <decision-id>] [--infra-rerun | --owner-approved]`
 dispatches a first gate or a re-dispatch in one command.
 
-- `--owner-override <decision-id>` (ship only; refused for review) passes the id to
-  `render-brief`, which needs a live owner-sourced decision for the task whose
+- `--owner-override <decision-id>` (ship only; refused for review) runs the Codex seats on Claude.
+  It passes the id to `render-brief`, which needs a live owner-sourced decision for the task whose
   text starts with `owner-override:content-filter:#<pr>` (followed by one space or
   the end of the text, never a tab or newline; a denial that quotes the token or a glued prefix does not
   count) and an earlier ship gate on the PR with a digest-bound Codex
@@ -286,6 +286,14 @@ both ready to run.
   `settle` for the implement and review rows. Output: `status`, `head`,
   `dirty`, `lessons`, `settle`. On a task already `reviewed` it re-reads the
   lessons and settles only.
+- `accept-light` (action `accept-light`): the core `accept-light` verb, then
+  `settle` for the implement row. It records `reviewed` with a `light_accept`
+  marker and no review record. Output: `status` (`light-accepted`), `head`,
+  `dirty`, `settle`. A task whose diff reaches a full-tier path prints
+  `status: promoted` with `reasons` and exits 3 with nothing written; the
+  next check-in reports `dispatch-review`. On a task whose acceptance
+  already holds at HEAD it settles only. `dispatch-gate --phase ship`
+  refuses a task whose `light_accept` no longer holds (`confirm-light`).
 - `advance` (action `confirm-plan`): `confirm-plan`, a clean worktree, the
   contract pin, the implement route, `append-lessons` on the plan pane,
   `write-task` with `plan_artifacts` and the pin, `render-brief --phase

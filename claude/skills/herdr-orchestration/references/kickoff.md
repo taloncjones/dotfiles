@@ -21,7 +21,17 @@ so brainstorm/spec/plan judgment is never delegated to the cheap impl model:
   (section 8), the Fast-path implement brief variant
   (references/brief-template.md), and the Contract pinning steps at the end
   of this section. The designation is the owner's; the director never
-  infers it. `kick off <item> as raw` always takes the raw path.
+  infers it, except under the standing designation below.
+  `kick off <item> as raw` always takes the raw path.
+- **Standing fast-path designation** -- in a repo whose
+  `.claude/herdr-dev-flow.json` exists at `<base_ref>` (owner decision
+  `51b181b912cf`), a repo todo with a falsifiable `## Verification` section
+  takes the fast path without `direct` when
+  `python3 "$CORE" dev-tier --worktree <repo> --base-ref <base_ref> --path <file>...`
+  (one `--path` per entry in the todo's `files:`) predicts `light`. A todo
+  whose `files:` predict `full`, or that the owner designates full, is raw
+  and its task record carries `dev_tier: "full"` from kickoff. A repo without
+  the file keeps the `direct` rule above.
 - **Raw item** -- the fallback: any other todo or handoff with no PRD:
   dispatch a `plan` worker using
   `python3 "$RUNTIME" route --runtime <claude|codex> --role planner --risk normal`

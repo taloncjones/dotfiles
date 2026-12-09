@@ -617,6 +617,26 @@ key when omitted and refuses a supplied change. A claim (status enters
 row to be a `launched` review at the pinned head whose launch is neither the
 recorded one nor retired. `reset-task` refuses the key and the status.
 
+`dev_tier` (optional, only `"full"`) is the owner or kickoff designation of the
+full dev tier. It is sticky: `write-task` inherits it when omitted and refuses a
+write that removes or changes it, and `reset-task` copies it from the reset
+source. `light_accept` is written only by `accept-light`: `head`,
+`merge_base`, `dev_flow_sha256` (the file's bytes at the merge base) and `ts`.
+`write-task` inherits it when omitted, refuses a changed value, and drops it
+when `review_head_sha` changes; `reset-task` refuses it. A record never holds
+both `dev_tier: "full"` and `light_accept`: a full designation added after a
+light acceptance comes in the write that resets the task to `completed` with
+`review_head_sha` null. `confirm-light` and the ship gate recompute the tier
+and do not trust the marker.
+
+The repo file `.claude/herdr-dev-flow.json` (tracked in the repo, read at the
+merge base) is `{"v": 1, "full_paths": [...], "full_suite": "<command>"}`.
+`full_paths` holds 1 to 200 repo-relative entries: a trailing `/` is a
+directory prefix, any other entry an exact file. `full_suite` is optional.
+Any other key or an invalid entry makes the file invalid, and an absent or
+invalid file means every task is full tier. `dev-tier` also treats the
+co-review gate and CI paths as full.
+
 `review_carry` (launcher scope) is written only by `carry-review`: it holds
 `reviewed_head_sha`, `head`, `from_pin`, `review_launch_id`, `upstream`,
 `upstream_sha`, `new_base`, `contract_sha256`, `contract_exit`, `audit`,
