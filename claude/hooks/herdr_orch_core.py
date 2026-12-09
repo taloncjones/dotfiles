@@ -6258,7 +6258,7 @@ def append_carry_decisions(rd, carry, batch, session, fence):
     except (OSError, ValueError) as exc:
         # stderr: rollover's last stdout line is the director's outcome.
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
-        print(f"[WARNING] rollover: carry notes not saved to {Path(rd) / DECISIONS_FILE} "
+        print(f"[WARNING] rollover: carry notes not saved to {memory.store_path(rd)} "
               f"({reason})", file=sys.stderr)
         return False
     return True

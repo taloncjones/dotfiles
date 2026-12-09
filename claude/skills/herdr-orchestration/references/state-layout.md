@@ -266,6 +266,12 @@ half-built store. Tables: `meta`, `messages` (owner chat and
 doc URLs; unique per task and URL) and `decisions` (`seq`, `id`, `rec`: the
 decisions log, one JSON record per row).
 
+- Usage (fenced like `note-decision`): `note-request --message <id> (--task
+  <id> | --repo-wide) --text '<request>'`, `close-request --id <id> --outcome
+  done|dropped|superseded`, `ack-message --id <id>`, `note-link (--task <id> |
+  --repo-wide) --kind <kind> --url <https-url> --title '<title>'`,
+  `retire-link --id <id>`. Record each owner message the turn the capture
+  hook prints `[INFO] herdr memory`.
 - Writers (owner-lock verbs only): `capture-message`, `note-request`,
   `close-request`, `ack-message`, `note-link`, `retire-link`,
   `note-decision`, `retire-decision`, `answer-ask`, `take-relay` and the

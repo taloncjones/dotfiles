@@ -227,8 +227,11 @@ def connect(rd, write):
         if marker:
             raise StoreLost()
         _build(rd)
-    conn = _open(path)
-    meta = _meta(conn)
+    try:
+        conn = _open(path)
+        meta = _meta(conn)
+    except sqlite3.Error:
+        raise StoreLost() if marker else StoreUnreadable()
     if meta is None:
         conn.close()
         raise StoreLost() if marker else StoreUnreadable()
@@ -267,15 +270,23 @@ def write_txn(rd, decisions=False, skip_import=False):
         yield conn
         _fault("txn-before-commit")
         conn.execute("COMMIT")
+    except sqlite3.Error as exc:
+        _rollback(conn)
+        raise StoreError(f"memory: store write failed ({exc})") from exc
     except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
+        _rollback(conn)
         raise
     finally:
         conn.close()
     _fault("import-before-marker")
     if not marker_path(rd).exists():
         _write_marker(rd)
+
+
+def _rollback(conn):
+    with contextlib.suppress(sqlite3.Error):
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def _write_marker(rd):
