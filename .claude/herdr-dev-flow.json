@@ -47,6 +47,12 @@
     "claude/skills/herdr-orchestration/SKILL.md",
     "claude/rules/personal/team-roles.md",
     "claude/skills/post-merge/",
-    ".claude/herdr-dev-flow.json"
+    ".claude/herdr-dev-flow.json",
+    "claude/skills/lib/workflow_context.py",
+    "git/.gitconfig",
+    "claude/operating-principles.md",
+    "claude/global-instructions.md",
+    "claude/agents/director.md",
+    "codex/AGENTS.md"
   ]
 }

@@ -16441,6 +16441,21 @@ assert c.dev_tier(wt, "origin/main", base_sha="f" * 40)["tier"] == "full"
 assert tier(FLOW, {"docs/token.md": "a\n"})["tier"] == "full"
 PY
 
+check "dev-tier: the repo flow file puts account, identity and merge-authority files in the full tier" <<PY
+$LOAD
+$LIGHT
+real = open(".claude/herdr-dev-flow.json").read()
+def tier(flow, files):
+    wt = repo(flow); put(wt, files, "change")
+    return c.dev_tier(wt, "origin/main")
+assert tier(real, {"docs/a.md": "a\n"})["tier"] == "light", "control: an unlisted doc stays light"
+for path in ("claude/hooks/rm_guard.py", "claude/skills/lib/workflow_context.py", "git/.gitconfig",
+             "claude/operating-principles.md", "claude/global-instructions.md",
+             "claude/agents/director.md", "codex/AGENTS.md"):
+    r = tier(real, {path: "x\n"})
+    assert r["tier"] == "full" and path in r["reasons"][0], (path, r)
+PY
+
 check "checkin: completed light task reports accept-light with a run line" <<PY
 $LOAD
 $LIGHT
