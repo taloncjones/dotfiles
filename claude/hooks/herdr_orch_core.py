@@ -36,6 +36,7 @@ import herdr_bindings as bindings
 import herdr_capabilities as herdr_caps
 import herdr_coordination as coordination
 import herdr_envelope as envelope
+import herdr_memory as memory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "lib"))
 from workflow_context import account_scope, atomic_bytes_at, atomic_json_at, open_state_parent, repository_context
@@ -6094,10 +6095,9 @@ def _append_jsonl(path, recs):
 
 
 def append_decision(rd, *recs):
-    """Append decision-log records as one write, so a batch is never interleaved.
-    A torn last line (no newline) gets one first, so it cannot swallow this
-    batch; every writer holds the owner lock, so the check cannot race."""
-    _append_jsonl(Path(rd) / DECISIONS_FILE, recs)
+    """Append decision-log records as one transaction, so a batch is never
+    interleaved. Every writer holds the owner lock."""
+    memory.append_decision_records(rd, list(recs))
 
 
 LESSON_PHASES = ("plan", "implement", "repair", "review", "ship", "mech", "director")
@@ -6145,26 +6145,18 @@ def append_lessons(rd, task_id, phase, source, text):
 
 
 def read_decisions(rd):
-    """Parsed v1 dict lines in file order. A bad line is skipped, and so is a
-    record whose id, or a retire's retires, is not a string (live_decisions
-    hashes both). A missing file is an empty log; any other read failure
-    propagates."""
+    """Parsed v1 dict lines in write order: the store's table, or the legacy
+    decisions.jsonl before the store holds decisions (herdr_memory.decision_records).
+    A bad line is skipped; a missing file is an empty log; any other read
+    failure propagates."""
+    recs = memory.decision_records(rd)
+    if recs is not None:
+        return recs
     try:
         text = read_payload_text(Path(rd) / DECISIONS_FILE)
     except FileNotFoundError:
         return []
-    out = []
-    for line in text.splitlines():
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("v") != 1 or not isinstance(rec.get("id"), str):
-            continue
-        if rec.get("event") == "retire" and not isinstance(rec.get("retires"), str):
-            continue
-        out.append(rec)
-    return out
+    return memory.parse_decisions(text)
 
 
 def _decision_task_closed(rd, task, archived):
@@ -6284,10 +6276,11 @@ def _note_decision(ns) -> int:
     _require(ns.repo_wide or valid_task_id(ns.task), "invalid task id")
     with _fenced(ns) as rd:
         did = decision_id()
-        append_decision(rd, {"v": 1, "ts": now_iso(), "id": did, "event": "decision",
-                             "task": None if ns.repo_wide else ns.task, "source": ns.source,
-                             "batch": None, "text": text, "session": ns.session,
-                             "fence": ns.fence})
+        memory.append_decision_records(
+            rd, [{"v": 1, "ts": now_iso(), "id": did, "event": "decision",
+                  "task": None if ns.repo_wide else ns.task, "source": ns.source,
+                  "batch": None, "text": text, "session": ns.session, "fence": ns.fence}],
+            ns.message)
     print(f"decision: {did}")
     return 0
 
@@ -6324,6 +6317,163 @@ def _retire_decision(ns) -> int:
         append_decision(rd, {"v": 1, "ts": now_iso(), "id": decision_id(), "event": "retire",
                              "retires": ns.id, "session": ns.session, "fence": ns.fence})
     print(f"retired: {ns.id}")
+    return 0
+
+
+def _capture_message(ns) -> int:
+    """capture-message: store one owner message from stdin when --session holds the
+    director lease. Exit 0 stored, 3 nothing stored (filtered text or not the holder)."""
+    text = sys.stdin.buffer.read().decode("utf-8", "replace")
+    if memory.filtered_message(text):
+        return 3
+    try:
+        context = repository_context(ns.repo_path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 3
+    ns.repo_slug = _context_slug(context)
+    ns.runtime = "claude"
+    if not valid_repo_slug(ns.repo_slug):
+        return 3
+    select_payload(ns)
+    rd = repo_dir(ns.repo_slug)
+    if not _owner_path(rd).exists():
+        return 3
+    with owner_transaction(rd) as tx:
+        lease = tx.current or {}
+        if (lease.get("session_id") != ns.session
+                or lease.get("control_tier", "launcher") != "launcher"):
+            return 3
+        mid = memory.insert_message(rd, ns.session, ns.source, text, ns.transcript)
+    print(f"message: {mid}")
+    return 0
+
+
+def _note_request(ns) -> int:
+    text = _decision_text(ns.text)
+    _require(ns.repo_wide or valid_task_id(ns.task), "invalid task id")
+    with _fenced(ns) as rd:
+        rid, existed = memory.note_request(rd, None if ns.repo_wide else ns.task, text,
+                                           ns.message, ns.session, ns.fence)
+    print(f"request: {rid} already open" if existed else f"request: {rid}")
+    return 0
+
+
+def _close_request(ns) -> int:
+    note = ns.note.strip() if ns.note else None
+    _require(note is None or (len(note) <= DECISION_TEXT_MAX and not any(c in note for c in "\n\r\x00")),
+             f"--note must be one line of at most {DECISION_TEXT_MAX} characters")
+    with _fenced(ns) as rd:
+        closed = memory.close_request(rd, ns.id, ns.outcome, note)
+    print(f"request: {ns.id} closed ({ns.outcome})" if closed else f"request: {ns.id} already closed")
+    return 0
+
+
+def _ack_message(ns) -> int:
+    _require(ns.task is None or valid_task_id(ns.task), "invalid task id")
+    with _fenced(ns) as rd:
+        memory.ack_messages(rd, ns.id, ns.task)
+    print(f"acknowledged: {len(ns.id)}")
+    return 0
+
+
+def _note_link(ns) -> int:
+    title = ns.title.strip()
+    _require(title and len(title) <= memory.LINK_TITLE_MAX and not any(c in title for c in "\n\r\x00"),
+             f"--title must be 1..{memory.LINK_TITLE_MAX} characters on one line")
+    _require(memory.valid_link_url(ns.url), "--url must be an https URL without whitespace or control characters")
+    _require(ns.repo_wide or valid_task_id(ns.task), "invalid task id")
+    with _fenced(ns) as rd:
+        lid = memory.note_link(rd, None if ns.repo_wide else ns.task, ns.kind, ns.url, title,
+                               ns.session, ns.fence)
+    print(f"link: {lid}")
+    return 0
+
+
+def _retire_link(ns) -> int:
+    with _fenced(ns) as rd:
+        retired = memory.retire_link(rd, ns.id)
+    print(f"link: {ns.id} retired" if retired else f"link: {ns.id} already retired")
+    return 0
+
+
+def _restore_legacy_decisions(ns) -> int:
+    with _fenced(ns) as rd:
+        count = memory.restore_legacy_decisions(rd)
+    print(f"restored: {count} decisions")
+    return 0
+
+
+def _reimport_decisions(ns) -> int:
+    with _fenced(ns) as rd:
+        count = memory.reimport_decisions(rd)
+    print(f"reimported: {count} decisions")
+    return 0
+
+
+MEMORY_FENCED = {
+    "note-request": _note_request, "close-request": _close_request,
+    "ack-message": _ack_message, "note-link": _note_link, "retire-link": _retire_link,
+    "restore-legacy-decisions": _restore_legacy_decisions,
+    "reimport-decisions": _reimport_decisions,
+}
+MEMORY_VIEWS = ("brief", "requests", "task", "links", "messages", "search",
+                "export-decisions", "panel")
+
+
+def _terminal_task_status(rd, task):
+    """The task record's status when terminal (or "archived"), else None."""
+    if task in archived_tasks(rd):
+        return "archived"
+    try:
+        rec = json.loads(read_payload_text(Path(rd) / "tasks" / f"{task}.json"))
+    except (OSError, ValueError):
+        return None
+    status = rec.get("status") if isinstance(rec, dict) else None
+    return status if status in CHECKIN_TERMINAL else None
+
+
+def _memory(ns) -> int:
+    """memory <view>: read-only store views; no lease and no owner lock."""
+    if ns.repo_path:
+        try:
+            context = repository_context(ns.repo_path)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 3
+        ns.repo_slug = _context_slug(context)
+        ns.runtime = "claude"
+        select_payload(ns)
+    _require(ns.repo_slug and valid_repo_slug(ns.repo_slug), "--repo-path or --repo-slug is required")
+    rd = repo_dir(ns.repo_slug)
+    view, limit = ns.view, max(1, ns.limit)
+    if view == "export-decisions":
+        sys.stdout.write(memory.export_decisions(rd))
+        return 0
+    if view == "panel":
+        asks = [{"id": a["id"], "task": a["task"], "question": a["question"]} for a in live_asks(rd)]
+        requests, links = memory.panel_parts(rd)
+        print(json.dumps({"v": 1, "away_asks": asks, "requests": requests, "links": links},
+                         sort_keys=True))
+        return 0
+    if view == "brief":
+        _require(ns.repo_path, "brief needs --repo-path")
+        out = memory.brief(rd, ns.repo_path, lambda task: _terminal_task_status(rd, task))
+    elif view == "requests":
+        out = memory.view_requests(rd, ns.all, limit)
+    elif view == "task":
+        _require(ns.task and valid_task_id(ns.task), "task needs a valid --task")
+        out = memory.view_task(rd, ns.task, limit)
+    elif view == "links":
+        out = memory.view_links(rd, ns.task, limit)
+    elif view == "messages":
+        out = memory.view_messages(rd, ns.unacked, limit)
+    else:
+        _require(ns.terms, "search needs terms")
+        out = memory.view_search(rd, ns.terms, limit)
+        if out is None:
+            print("memory: search needs SQLite FTS5", file=sys.stderr)
+            return 5
+    if out:
+        print(out)
     return 0
 
 
@@ -6529,6 +6679,9 @@ def _decisions(ns) -> int:
     rd = repo_dir(ns.repo_slug)
     try:
         entries = live_decisions(rd, read_decisions(rd), no_carry=ns.no_carry)
+    except memory.StoreLost:
+        print("decisions: store missing after migration; see state-layout.md recovery")
+        return 1
     except (OSError, ValueError) as exc:
         print(f"decisions: unreadable ({exc})")
         return 1
@@ -7115,6 +7268,22 @@ def _main(argv=None) -> int:
     ro.add_argument("--session", required=True)
     ro.add_argument("--messaging-socket", required=True)
     ro.add_argument("--personal", action="store_true")
+    cm = sub.add_parser("capture-message")
+    cm.add_argument("--repo-path", required=True)
+    cm.add_argument("--session", required=True)
+    cm.add_argument("--source", choices=("chat", "answer"), required=True)
+    cm.add_argument("--transcript", default="")
+    cm.add_argument("--personal", action="store_true")
+    mv = sub.add_parser("memory")
+    mv.add_argument("view", choices=MEMORY_VIEWS)
+    mv.add_argument("terms", nargs="*")
+    mv.add_argument("--repo-path", default=None)
+    mv.add_argument("--repo-slug", default=None)
+    mv.add_argument("--personal", action="store_true")
+    mv.add_argument("--all", action="store_true")
+    mv.add_argument("--unacked", action="store_true")
+    mv.add_argument("--task", default=None)
+    mv.add_argument("--limit", type=int, default=memory.VIEW_LIMIT)
     dc = sub.add_parser("decisions")
     dc.add_argument("--repo-path", required=True)
     dc.add_argument("--personal", action="store_true")
@@ -7320,10 +7489,30 @@ def _main(argv=None) -> int:
     nd = add("note-decision", fenced=True)
     nd.add_argument("--text", required=True)
     nd.add_argument("--source", choices=("owner", "director"), required=True)
+    nd.add_argument("--message", action="append", default=[])
     scope_group = nd.add_mutually_exclusive_group(required=True)
     scope_group.add_argument("--task", default=None)
     scope_group.add_argument("--repo-wide", action="store_true")
     add("retire-decision", "--id", fenced=True)
+    nr = add("note-request", "--text", fenced=True)
+    nr.add_argument("--message", action="append", default=[])
+    nr_scope = nr.add_mutually_exclusive_group(required=True)
+    nr_scope.add_argument("--task", default=None)
+    nr_scope.add_argument("--repo-wide", action="store_true")
+    cr = add("close-request", "--id", fenced=True)
+    cr.add_argument("--outcome", choices=memory.REQUEST_OUTCOMES, required=True)
+    cr.add_argument("--note", default=None)
+    am = add("ack-message", fenced=True)
+    am.add_argument("--id", action="append", required=True)
+    am.add_argument("--task", default=None)
+    nl = add("note-link", "--url", "--title", fenced=True)
+    nl.add_argument("--kind", choices=memory.LINK_KINDS, required=True)
+    nl_scope = nl.add_mutually_exclusive_group(required=True)
+    nl_scope.add_argument("--task", default=None)
+    nl_scope.add_argument("--repo-wide", action="store_true")
+    add("retire-link", "--id", fenced=True)
+    add("restore-legacy-decisions", fenced=True)
+    add("reimport-decisions", fenced=True)
     aw = add("away", fenced=True)
     aw_mode = aw.add_mutually_exclusive_group(required=True)
     aw_mode.add_argument("--on", action="store_true")
@@ -7351,6 +7540,10 @@ def _main(argv=None) -> int:
         return _adopt_rollover(ns)
     if ns.cmd == "decisions":
         return _decisions(ns)
+    if ns.cmd == "capture-message":
+        return _capture_message(ns)
+    if ns.cmd == "memory":
+        return _memory(ns)
 
     # Before select_payload: this verb answers "human" for a bad path or
     # slug instead of exiting 2, so the director never mistakes an error.
@@ -7447,6 +7640,8 @@ def _main(argv=None) -> int:
         return _note_decision(ns)
     if ns.cmd == "retire-decision":
         return _retire_decision(ns)
+    if ns.cmd in MEMORY_FENCED:
+        return MEMORY_FENCED[ns.cmd](ns)
     if ns.cmd == "away":
         return _away(ns)
     if ns.cmd == "queue-ask":
@@ -10126,6 +10321,9 @@ def main(argv=None) -> int:
     selected = _PAYLOAD_SELECTION.set(None)
     try:
         return _main(argv)
+    except memory.StoreError as exc:
+        print(exc)
+        return exc.code
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         sys.stderr.write(f"[X] {exc}\n")
         return 2
