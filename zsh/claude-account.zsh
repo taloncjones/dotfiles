@@ -240,6 +240,10 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
                 ;;
         esac
     done
+    if [[ "$PWD" == *[^A-Za-z0-9._/-]* ]]; then
+        echo "[X] ceo: the folder path may use only letters, digits, . _ / and -; cd to a plainly named folder." >&2
+        return 2
+    fi
     scope="$(workflow_account_scope "$PWD" claude)" || {
         echo "[X] ceo: could not resolve the Claude account for this folder." >&2
         return 2
@@ -256,8 +260,16 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
             ;;
     esac
     core="$root/hooks/herdr_orch_core.py"
-    settings='{"permissions":{"allow":["Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"],"deny":['"$deny"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 '"$root"'/hooks/ceo_guard.py --core '"$core"'"}]}]}}'
-    local -a mode=(--permission-mode default)
+    local guard allow
+    guard="python3 $root/hooks/ceo_guard.py --core $core --folder $PWD"
+    allow='"Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"'
+    allow+=',"Bash(python3 '"$core"' ceo-relay:*)"'
+    allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py list:*)"'
+    allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py load:*)"'
+    allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py save:*)"'
+    allow+=',"Bash(bash '"$root"'/skills/lib/work-state.sh:*)"'
+    settings='{"permissions":{"allow":['"$allow"'],"deny":['"$deny"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"'"$guard"'"}]}],"PostToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"'"$guard"'"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'"$guard"'"}]}]}}'
+    local -a mode=(--permission-mode auto)
     for arg in "$@"; do
         [[ "$arg" == --permission-mode || "$arg" == --permission-mode=* ]] && mode=()
     done
