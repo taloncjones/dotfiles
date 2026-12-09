@@ -89,6 +89,7 @@ class HandoffTests(unittest.TestCase):
         personal=False,
         expect=0,
         env=None,
+        stdin=None,
     ):
         result = subprocess.run(
             [
@@ -103,6 +104,7 @@ class HandoffTests(unittest.TestCase):
                 *args,
             ],
             env=env or self.env,
+            input=stdin,
             capture_output=True,
             text=True,
             check=False,
@@ -937,6 +939,105 @@ class HandoffTests(unittest.TestCase):
         self.save()
         listed = self.run_cli("list")["tasks"][0]
         self.assertEqual(listed["summary"], "x" * 80)
+
+
+    def folder_save(self, folder, stdin="Folder brief.\n", **kwargs):
+        return self.run_cli(
+            "save",
+            "--task",
+            "folder-task",
+            "--brief-file",
+            "-",
+            repo=folder,
+            stdin=stdin,
+            **kwargs,
+        )
+
+    def make_folder(self):
+        folder = self.root / "ceo folder"
+        folder.mkdir()
+        return folder
+
+    def test_folder_mode_save_from_stdin_then_load_round_trips(self):
+        folder = self.make_folder()
+        saved = self.folder_save(folder)
+        loaded = self.run_cli("load", "--task", "folder-task", repo=folder)
+        self.assertEqual(loaded["record"], saved["record"])
+        record = loaded["record"]
+        self.assertEqual(record["brief"], "Folder brief.\n")
+        self.assertEqual(record["imported_from"], "-")
+        self.assertIsNone(record["base_sha"])
+        self.assertIsNone(record["working_tree"])
+        repository = record["repository"]
+        self.assertEqual(repository["root"], str(folder))
+        self.assertEqual(repository["primary_root"], str(folder))
+        self.assertTrue(repository["primary_known"])
+        self.assertIsNone(repository["common_dir"])
+        self.assertEqual((repository["branch"], repository["head"]), ("", ""))
+        self.assertEqual(
+            repository["repo_id"],
+            hashlib.sha256(f"folder\0{folder}".encode()).hexdigest(),
+        )
+
+    def test_folder_mode_list_shows_the_task(self):
+        folder = self.make_folder()
+        self.folder_save(folder)
+        tasks = self.run_cli("list", repo=folder)["tasks"]
+        self.assertEqual([t["task_id"] for t in tasks], ["folder-task"])
+        self.assertEqual(tasks[0]["status"], "ready")
+        self.assertEqual(tasks[0]["summary"], "Folder brief.")
+
+    def test_folder_mode_refuses_base_and_writes_nothing(self):
+        folder = self.make_folder()
+        refused = self.run_cli(
+            "save",
+            "--task",
+            "other",
+            "--brief-file",
+            "-",
+            "--base",
+            "a" * 40,
+            repo=folder,
+            stdin="x\n",
+            expect=1,
+        )
+        self.assertIn("folder mode", refused["error"])
+        self.assertEqual(self.run_cli("list", repo=folder)["tasks"], [])
+
+    def test_git_mode_brief_file_dash_saves_the_stdin_brief(self):
+        saved = self.run_cli(
+            "save",
+            "--task",
+            "task-one",
+            "--brief-file",
+            "-",
+            stdin="From stdin.\n",
+        )
+        record = saved["record"]
+        self.assertEqual(record["brief"], "From stdin.\n")
+        self.assertEqual(record["imported_from"], "-")
+        self.assertEqual(record["base_sha"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.load()["record"], record)
+
+    def test_folder_mode_verify_reports_root_drift_only(self):
+        folder = self.make_folder()
+        self.folder_save(folder)
+        (folder / "new.txt").write_text("change\n")
+        unchanged = self.run_cli("verify", "--task", "folder-task", repo=folder)
+        self.assertEqual(unchanged["drift"], [])
+        self.assertEqual(unchanged["git_status"], "unchanged")
+        record_path = Path(unchanged["record_path"])
+        record = json.loads(record_path.read_text())
+        record["repository"]["root"] = str(self.root / "elsewhere")
+        record_path.write_bytes(handoff.encoded(record))
+        current = record_path.parent / "current.json"
+        pointer = json.loads(current.read_text())
+        pointer["record_sha256"] = hashlib.sha256(
+            handoff.encoded(record)
+        ).hexdigest()
+        current.write_text(json.dumps(pointer))
+        drifted = self.run_cli("verify", "--task", "folder-task", repo=folder)
+        self.assertEqual(drifted["drift"], ["worktree"])
 
 
 if __name__ == "__main__":

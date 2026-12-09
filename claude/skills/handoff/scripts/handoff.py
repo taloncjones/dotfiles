@@ -180,7 +180,42 @@ def read_json_at(parent: int, name: str) -> tuple[dict, bytes]:
     return parsed, content
 
 
+def folder_context(directory: Path) -> dict:
+    """Context for a directory outside any git work tree (the CEO folder)."""
+    root = directory.expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError(f"Handoff folder is not a directory: {root}")
+    return {
+        "root": str(root),
+        "primary_root": str(root),
+        "primary_known": True,
+        "common_dir": None,
+        "repo_id": hashlib.sha256(f"folder\0{root}".encode()).hexdigest(),
+        "branch": "",
+        "head": "",
+    }
+
+
+def current_context(repo: Path) -> dict:
+    try:
+        return repository_context(repo)
+    except subprocess.CalledProcessError:
+        return folder_context(repo)
+
+
+def read_stdin_brief() -> str:
+    content = sys.stdin.buffer.read(MAX_BRIEF_BYTES + 1)
+    if len(content) > MAX_BRIEF_BYTES:
+        raise ValueError("Handoff brief exceeds size limit")
+    content = content.decode("utf-8")
+    if not content.strip():
+        raise ValueError("Handoff brief must not be empty")
+    return content
+
+
 def brief_content(path: Path, context: dict, scope: dict) -> str:
+    if str(path) == "-":
+        return read_stdin_brief()
     resolved = normalize_native_path(path.expanduser().absolute())
     parent, name = open_state_parent(resolved, create=False)
     try:
@@ -264,9 +299,17 @@ def validate_record(
         if not isinstance(value, str):
             raise TypeError(f"Handoff record has invalid {kind}")
         identifier(value, pattern, kind)
-    for field in (record.get("base_sha"), repository.get("head")):
-        if not isinstance(field, str) or not SHA_PATTERN.fullmatch(field):
-            raise ValueError("Handoff record has invalid Git identity")
+    if repository.get("common_dir") is None:
+        if (
+            repository.get("head") != ""
+            or record.get("base_sha") is not None
+            or record.get("working_tree") is not None
+        ):
+            raise ValueError("Handoff record has invalid folder identity")
+    else:
+        for field in (record.get("base_sha"), repository.get("head")):
+            if not isinstance(field, str) or not SHA_PATTERN.fullmatch(field):
+                raise ValueError("Handoff record has invalid Git identity")
     brief = record.get("brief")
     if not isinstance(brief, str) or hashlib.sha256(
         brief.encode()
@@ -416,16 +459,22 @@ def working_state(repo: Path) -> dict:
 
 def make_record(args, context: dict, scope: dict) -> dict:
     brief = brief_content(args.brief_file, context, scope)
-    base = git(
-        args.repo,
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        f"{args.base or context['head']}^{{commit}}",
-    )
-    identifier(base, SHA_PATTERN, "base commit")
-    working_tree = working_state(args.repo)
-    if repository_context(args.repo) != context:
+    if context["common_dir"] is None:
+        if args.base:
+            raise ValueError("--base is not valid in folder mode")
+        base = None
+        working_tree = None
+    else:
+        base = git(
+            args.repo,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{args.base or context['head']}^{{commit}}",
+        )
+        identifier(base, SHA_PATTERN, "base commit")
+        working_tree = working_state(args.repo)
+    if current_context(args.repo) != context:
         raise ValueError("Repository changed while preparing handoff")
     if args.parent is not None:
         identifier(args.parent, TASK_PATTERN, "parent task ID")
@@ -441,11 +490,17 @@ def make_record(args, context: dict, scope: dict) -> dict:
         "repository": context,
         "working_tree": working_tree,
         "base_sha": base,
-        "base_source": "explicit" if args.base else "saved-head",
+        "base_source": (
+            "none" if base is None else "explicit" if args.base else "saved-head"
+        ),
         "owner_id": args.owner_id,
         "brief": brief,
         "brief_sha256": hashlib.sha256(brief.encode()).hexdigest(),
-        "imported_from": str(args.brief_file.expanduser().absolute()),
+        "imported_from": (
+            "-"
+            if str(args.brief_file) == "-"
+            else str(args.brief_file.expanduser().absolute())
+        ),
     }
     if args.role is not None:
         record["role"] = args.role
@@ -526,11 +581,19 @@ def verify(args, context: dict, scope: dict, directory: Path) -> dict:
     record = result["record"]
     previous = record["repository"]
     drift = []
-    for key, label in (("head", "head"), ("branch", "branch"), ("root", "worktree")):
-        if previous.get(key) != context[key]:
-            drift.append(label)
-    if record["working_tree"] != working_state(args.repo):
-        drift.append("working-tree")
+    if context["common_dir"] is None:
+        if previous.get("root") != context["root"]:
+            drift.append("worktree")
+    else:
+        for key, label in (
+            ("head", "head"),
+            ("branch", "branch"),
+            ("root", "worktree"),
+        ):
+            if previous.get(key) != context[key]:
+                drift.append(label)
+        if record["working_tree"] != working_state(args.repo):
+            drift.append("working-tree")
     saved_owner = record.get("owner_id")
     owner_status = "unverified"
     if args.owner_id is not None and saved_owner is not None:
@@ -690,7 +753,7 @@ def main() -> int:
     try:
         if args.command != "list":
             identifier(args.task, TASK_PATTERN, "task ID")
-        context = repository_context(args.repo)
+        context = current_context(args.repo)
         scope = account_scope(args.repo, args.runtime, personal=args.personal)
         validate_lexical_account_root(scope)
         directory = state_directory(context, scope)

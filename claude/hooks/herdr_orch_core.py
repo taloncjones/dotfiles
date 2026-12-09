@@ -4464,6 +4464,9 @@ def checkin_report(ns, rd):
                 emit(f"review-overdue {f['task_id']} state={d['state']} "
                      f"launch={d['launch']} remaining={d['remaining']}")
                 changed = True
+    for line in relay_lines(rd):
+        emit(line)
+        changed = True
     due = rollover_due(rd, ns.session)
     if due:
         emit(f"rollover-due used_pct={due[0]} threshold={due[1]}")
@@ -7091,6 +7094,168 @@ def fleet_text(report) -> str:
     return "\n".join(lines)
 
 
+RELAYS_FILE = "relays.jsonl"
+RELAY_ASK_RE = re.compile(r"[0-9a-f]{12}\Z")
+
+
+def relay_full_digest(slug, scope, text) -> str:
+    blob = json.dumps({"relay": slug, "scope": scope, "text": text}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def relay_digest(slug, scope, text) -> str:
+    """Draft hash for one relay: repository, scope (task:<id>, ask:<id> or repo) and text."""
+    return relay_full_digest(slug, scope, text)[:8]
+
+
+def relay_record_full(slug, rec) -> str:
+    """Full digest of a stored relay, rebuilt from its scope and text."""
+    scope = f"ask:{rec['ask']}" if rec.get("ask") else f"task:{rec['task']}" if rec.get("task") else "repo"
+    return relay_full_digest(slug, scope, rec["text"])
+
+
+def read_relays(rd):
+    """-> (valid relay records oldest first, readable). A link, a non-regular
+    file or a read error is unreadable; a bad line is skipped."""
+    try:
+        text = read_payload_text(Path(rd) / RELAYS_FILE)
+    except FileNotFoundError:
+        return [], True
+    except (OSError, ValueError):
+        return [], False
+    out = []
+    for line in text.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and rec.get("v") == 1 and rec.get("event") == "relay"
+                and isinstance(rec.get("id"), str) and isinstance(rec.get("text"), str)
+                and not any(c in rec["text"] for c in "\n\r")
+                and all(rec.get(k) is None or isinstance(rec.get(k), str) for k in ("task", "ask"))):
+            out.append(rec)
+    return out, True
+
+
+def pending_relays(rd):
+    """-> (relays no decision has taken, readable)."""
+    relays, readable = read_relays(rd)
+    try:
+        taken = {d["relay"] for d in read_decisions(rd) if isinstance(d.get("relay"), str)}
+    except (OSError, ValueError):
+        taken = set()
+    return [r for r in relays if r["id"] not in taken], readable
+
+
+def relay_scope(rec) -> str:
+    if rec.get("ask"):
+        return f"ask:{rec['ask']}"
+    return rec["task"] if rec.get("task") else "repo"
+
+
+def relay_lines(rd):
+    """Check-in lines for pending relays, then one for an unreadable file."""
+    pending, readable = pending_relays(rd)
+    lines = [f"relay {r['id']} scope={_fleet_clean(relay_scope(r))} text={_fleet_clean(r['text'][:200])}"
+             + (" [cut at 200 characters; take-relay prints the full text]" if len(r["text"]) > 200 else "")
+             for r in pending]
+    if not readable:
+        lines.append(f"unreadable-record {RELAYS_FILE}")
+    return lines
+
+
+def _take_relay(ns) -> int:
+    with _fenced_or_stale(ns) as rd:
+        if rd is None:
+            return 1
+        relays, _ = read_relays(rd)
+        relay = next((r for r in relays if r["id"] == ns.id), None)
+        _require(relay is not None, "unknown relay id")
+        if any(d.get("relay") == ns.id for d in read_decisions(rd)):
+            print(f"relay: {ns.id} already taken")
+            return 0
+        did = decision_id()
+        rec = {"v": 1, "ts": now_iso(), "id": did, "event": "decision", "task": relay.get("task"),
+               "source": "owner", "batch": None, "text": relay["text"], "relay": ns.id,
+               "via": "ceo", "session": ns.session, "fence": ns.fence}
+        if relay.get("ask") and any(a["id"] == relay["ask"] for a in live_asks(rd)):
+            rec["ask"] = relay["ask"]
+        append_decision(rd, rec)
+    print(f"decision: {did}")
+    print(f"text: {relay['text']}")
+    return 0
+
+
+def _relay_instructions(digest, text) -> list:
+    return [f"draft {digest}", text,
+            "Ask the owner with AskUserQuestion: put the text above in the question body, "
+            f"one option `Post the relay (draft {digest})` and one option `Skip (skip draft {digest})`. "
+            "Then rerun the identical command."]
+
+
+def _ceo_relay(ns, root) -> int:
+    slug = ns.repo_slug
+    if not fleet_repo_ok(root, slug):
+        print(f"relay: {slug} not-a-repo")
+        return 1
+    text = _decision_text(sys.stdin.read().removesuffix("\n"))
+    if ns.ask is not None:
+        _require(RELAY_ASK_RE.match(ns.ask), "--ask must be 12 hex characters")
+        scope = f"ask:{ns.ask}"
+    elif ns.task is not None:
+        _require(valid_task_id(ns.task), "invalid task id")
+        scope = f"task:{ns.task}"
+    else:
+        scope = "repo"
+    digest = relay_digest(slug, scope, text)
+    rd = Path(root) / slug
+    relays, readable = read_relays(rd)
+    if not readable:
+        print(f"relay: {slug} unreadable-relays")
+        return 1
+    full = relay_full_digest(slug, scope, text)
+    same = [r for r in relays if r.get("draft") == digest and relay_record_full(slug, r) == full]
+    own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
+    if same:
+        first = same[0]
+        for other in same[1:]:
+            print(f"relay: {slug} duplicate {other['id']}")
+        if first["id"] in {d.get("relay") for d in read_decisions(rd)}:
+            print(f"relay: {first['id']} {slug} already-taken")
+        else:
+            print(f"relay: {first['id']} {slug} already-pending")
+            print(f"notice: {slug} {deliver_wake(rd, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
+        return 0
+    task = ns.task
+    if ns.ask is not None:
+        ask = next((a for a in live_asks(rd) if a["id"] == ns.ask), None)
+        if ask is None:
+            print(f"relay: {slug} unknown-ask")
+            return 1
+        task = ask["task"]
+    import pr_post_guard as ppg
+    sid = ppg.shim_session_id()
+    if not sid:
+        print("relay: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
+        return 1
+    gate = ppg.gate_dir()
+    shown = f"Relay to director:{slug} ({scope}): {text}"
+    import ceo_guard
+    if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
+        ppg.register_draft(gate, sid, digest, [full], shown, time.time())
+        print("\n".join(_relay_instructions(digest, shown)))
+        if ppg.draft_path(gate, sid, digest, "spent").exists():
+            print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")
+        print(f"relay: {slug} not-approved draft={digest}")
+        return 3
+    rid = decision_id()
+    _append_jsonl(rd / RELAYS_FILE, [{"v": 1, "event": "relay", "id": rid, "ts": now_iso(),
+                                      "source": "owner", "via": "ceo", "task": task, "ask": ns.ask,
+                                      "text": text, "draft": digest, "session": sid}])
+    print(f"relay: {rid} {slug} {deliver_wake(rd, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
+    return 0
+
+
 def _ceo_slug(value):
     if not valid_repo_slug(value):
         raise argparse.ArgumentTypeError("invalid repo-slug")
@@ -7106,8 +7271,15 @@ def _ceo_main(argv) -> int:
     group = cn.add_mutually_exclusive_group(required=True)
     group.add_argument("--repo-slug", type=_ceo_slug, default=None)
     group.add_argument("--all-live", action="store_true")
+    cr = sub.add_parser("ceo-relay", allow_abbrev=False)
+    cr.add_argument("--repo-slug", type=_ceo_slug, required=True)
+    scope = cr.add_mutually_exclusive_group()
+    scope.add_argument("--task", default=None)
+    scope.add_argument("--ask", default=None)
     ns = ap.parse_args(argv)
     root = state_root()
+    if ns.cmd == "ceo-relay":
+        return _ceo_relay(ns, root)
     if ns.cmd == "fleet-status":
         report = fleet_report(root, time.time())
         print(json.dumps(report, separators=(",", ":")) if ns.json else fleet_text(report))
@@ -7132,7 +7304,7 @@ def _ceo_main(argv) -> int:
 
 def _main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
-    if args and args[0] in ("fleet-status", "ceo-notice"):
+    if args and args[0] in ("fleet-status", "ceo-notice", "ceo-relay"):
         return _ceo_main(args)
 
     ap = argparse.ArgumentParser()
@@ -7392,6 +7564,7 @@ def _main(argv=None) -> int:
     qa_scope.add_argument("--task", default=None)
     qa_scope.add_argument("--repo-wide", action="store_true")
     add("answer-ask", "--id", "--text", fenced=True)
+    add("take-relay", "--id", fenced=True)
     add("drop-ask", "--id", fenced=True).add_argument("--reason", choices=[r for r in ASK_DROP_REASONS if r != "superseded"], required=True)
     sq = add("set-queue", fenced=True)
     sq.add_argument("--todo", action="append", default=[])
@@ -7512,6 +7685,8 @@ def _main(argv=None) -> int:
         return _queue_ask(ns)
     if ns.cmd == "answer-ask":
         return _answer_ask(ns)
+    if ns.cmd == "take-relay":
+        return _take_relay(ns)
     if ns.cmd == "drop-ask":
         return _drop_ask(ns)
     if ns.cmd == "set-queue":
@@ -9413,6 +9588,10 @@ def _main(argv=None) -> int:
                 extra = "  next: read references/review-dispatch-details.md (Review deadline bound)"
             elif line.startswith("rollover-due "):
                 extra = "  next: read SKILL.md section 1a"
+            elif line.startswith("relay "):
+                extra = "  next: run " + _command(Path(__file__).resolve(), "take-relay", "--repo-slug",
+                                                  ns.repo_slug, "--session", ns.session, "--fence",
+                                                  ns.fence, "--id", line.split()[1])
             if extra:
                 print(extra)
         write_drop_ack(rd, acked)
