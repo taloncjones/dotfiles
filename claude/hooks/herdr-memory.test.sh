@@ -57,7 +57,13 @@ PY
 PRE='
 S=11111111-1111-4111-8111-111111111111
 F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S --host h --pid $$ --messaging-socket /tmp/cc-socks/$$.sock)
-RD=$(dirname "$(find "$FX" -name owner.json | head -1)")
+RD=$(python3 -c "
+import sys, types
+sys.path.insert(0, sys.argv[1] + \"/claude/hooks\")
+import herdr_orch_core as c
+c.select_payload(types.SimpleNamespace(repo_path=sys.argv[2], repo_slug=sys.argv[3], runtime=\"claude\", personal=False))
+print(c.repo_dir(sys.argv[3]))" "$REPO_ROOT" "$FX_REPO" "$FX_SLUG")
+mkdir -p "$RD"
 FA="--repo-path $FX_REPO --repo-slug $FX_SLUG --session $S --fence $F"
 cap() { printf "%s" "$1" | $CORE capture-message --repo-path "$FX_REPO" --session $S --source "${2:-chat}" --transcript /t.jsonl; }
 sq() { python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])" "$RD/memory.sqlite3" "$1"; }
@@ -84,7 +90,7 @@ ctx = repository_context(sys.argv[1])
 print(c.repo_slug(c.context_git(ctx["root"], "remote", "get-url", "origin"), ctx["common_dir"]))
 ' "$FX_REPO" "$REPO_ROOT"); export FX_SLUG
     CORE="python3 $REPO_ROOT/claude/hooks/herdr_orch_core.py"; export CORE
-    if printf '%s\n%s\n' "$PRE" "$body" | sh -e - > "$FX/out" 2>&1; then
+    if printf '%s\n%s\n' "$PRE" "$body" | sh -e${MEM_TRACE:+x} - > "$FX/out" 2>&1; then
         printf 'PASS  %s\n' "$label"; PASS=$((PASS + 1))
     else
         printf 'FAIL  %s\n' "$label" >&2; sed 's/^/      /' "$FX/out" >&2
@@ -152,8 +158,10 @@ crash("txn-before-commit", rd, "m.insert_message(rd, 's', 'chat', 'lost', '')")
 assert os.path.exists(rd + "/memory.sqlite3-journal"), os.listdir(rd)
 out = m.view_messages(rd, False, 20)
 assert "keep" in out and "lost" not in out, out
-assert not os.path.exists(rd + "/memory.sqlite3-journal"), "journal not rolled back"
 m.insert_message(rd, "s", "chat", "after", "")
+assert not os.path.exists(rd + "/memory.sqlite3-journal"), "journal left behind"
+out = m.view_messages(rd, False, 20)
+assert "after" in out and "lost" not in out, out
 PY
 SH
 
@@ -169,7 +177,7 @@ SH
 
 check "mem: capture ignores non-holder session" <<'SH'
 printf 'x' | $CORE capture-message --repo-path "$FX_REPO" --session 22222222-2222-4222-8222-222222222222 --source chat && exit 1
-rc=$(printf 'x' | $CORE capture-message --repo-path "$FX_REPO" --session 22222222-2222-4222-8222-222222222222 --source chat >/dev/null; echo $?)
+rc=0; printf 'x' | $CORE capture-message --repo-path "$FX_REPO" --session 22222222-2222-4222-8222-222222222222 --source chat >/dev/null || rc=$?
 test "$rc" = 3
 test ! -e "$RD/memory.sqlite3"
 SH
@@ -186,7 +194,7 @@ SH
 
 check "mem: capture skips machine prompts and bare slash command" <<'SH'
 for t in "" "   " "herdr-wake v=1 repo=x" "<task-notification>done</task-notification>" "/clear" "/plugin:cmd-1"; do
-    rc=$(printf '%s' "$t" | $CORE capture-message --repo-path "$FX_REPO" --session $S --source chat >/dev/null; echo $?)
+    rc=0; printf '%s' "$t" | $CORE capture-message --repo-path "$FX_REPO" --session $S --source chat >/dev/null || rc=$?
     test "$rc" = 3 || { echo "not skipped: $t"; exit 1; }
 done
 test ! -e "$RD/memory.sqlite3"
@@ -257,7 +265,7 @@ $CORE memory requests --repo-path "$FX_REPO" | grep -q "$rid" && exit 1
 $CORE memory requests --repo-path "$FX_REPO" --all | grep -q "request $rid done"
 $CORE close-request $FA --id "$rid" --outcome dropped | grep -q "request: $rid already closed"
 test "$(sq "SELECT status FROM requests")" = done
-rc=$($CORE close-request $FA --id nope --outcome done >/dev/null 2>&1; echo $?)
+rc=0; $CORE close-request $FA --id nope --outcome done >/dev/null 2>&1 || rc=$?
 test "$rc" = 2
 SH
 
@@ -285,11 +293,11 @@ SH
 
 check "mem: unknown message id refuses whole call" <<'SH'
 cap "real" >/dev/null
-rc=$($CORE note-request $FA --repo-wide --text "x" --message nope >/dev/null 2>&1; echo $?)
+rc=0; $CORE note-request $FA --repo-wide --text "x" --message nope >/dev/null 2>&1 || rc=$?
 test "$rc" = 2
-rc=$($CORE note-decision $FA --repo-wide --source owner --text "x" --message nope >/dev/null 2>&1; echo $?)
+rc=0; $CORE note-decision $FA --repo-wide --source owner --text "x" --message nope >/dev/null 2>&1 || rc=$?
 test "$rc" = 2
-rc=$($CORE ack-message $FA --id nope >/dev/null 2>&1; echo $?)
+rc=0; $CORE ack-message $FA --id nope >/dev/null 2>&1 || rc=$?
 test "$rc" = 2
 test "$(sq 'SELECT COUNT(*) FROM requests')" = 0
 test "$(sq 'SELECT COUNT(*) FROM decisions')" = 0
@@ -357,7 +365,7 @@ import json, os
 print(json.dumps({"hook_event_name": "SessionStart", "source": "'$src'", "agent_type": "director",
                   "session_id": "'$S'", "cwd": os.environ["FX_REPO"]}))' > "$FX/ss.json"
     out=$(PATH="$ARMED_GH_BIN:$PATH" HERDR_ENV=1 python3 "$REPO_ROOT/claude/hooks/director_rollover.py" < "$FX/ss.json")
-    echo "$out" | python3 -c '
+    printf '%s\n' "$out" | python3 -c '
 import json, sys
 ctx = json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"]
 assert "1 open owner requests, 1 unacknowledged owner messages" in ctx, ctx
@@ -464,10 +472,10 @@ SH
 check "mem: writes refused after store loss and no store recreated" <<'SH'
 $CORE note-decision $FA --repo-wide --source owner --text "one" >/dev/null
 rm "$RD/memory.sqlite3"
-rc=$(cap "x" >/dev/null; echo $?); test "$rc" = 1
-rc=$($CORE note-request $FA --repo-wide --text "x" >/dev/null; echo $?); test "$rc" = 1
-rc=$($CORE note-decision $FA --repo-wide --source owner --text "x" >/dev/null; echo $?); test "$rc" = 1
-rc=$($CORE note-link $FA --repo-wide --kind doc --url https://example.com/a --title t >/dev/null; echo $?); test "$rc" = 1
+rc=0; cap "x" >/dev/null || rc=$?; test "$rc" = 1
+rc=0; $CORE note-request $FA --repo-wide --text "x" >/dev/null || rc=$?; test "$rc" = 1
+rc=0; $CORE note-decision $FA --repo-wide --source owner --text "x" >/dev/null || rc=$?; test "$rc" = 1
+rc=0; $CORE note-link $FA --repo-wide --kind doc --url https://example.com/a --title t >/dev/null || rc=$?; test "$rc" = 1
 out=$(cap "x" || true)
 echo "$out" | grep -q "memory: store missing after migration; see state-layout.md recovery"
 test ! -e "$RD/memory.sqlite3"
@@ -614,7 +622,7 @@ test "$c" != "$a"
 test "$(sq 'SELECT COUNT(*) FROM links')" = 2
 test "$(sq "SELECT title FROM links WHERE id = '$a'")" = Renamed
 for bad in http://example.com/a "https://a b" "javascript:alert(1)"; do
-    rc=$($CORE note-link $FA --repo-wide --kind doc --url "$bad" --title t >/dev/null 2>&1; echo $?)
+    rc=0; $CORE note-link $FA --repo-wide --kind doc --url "$bad" --title t >/dev/null 2>&1 || rc=$?
     test "$rc" = 2 || { echo "accepted $bad"; exit 1; }
 done
 SH

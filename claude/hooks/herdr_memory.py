@@ -251,7 +251,7 @@ def import_legacy_decisions(conn, rd):
 
 
 @contextlib.contextmanager
-def write_txn(rd, decisions=False, resume=False):
+def write_txn(rd, decisions=False, skip_import=False):
     """One write transaction under the owner lock: open (building if absent), import
     the legacy decisions, yield the connection, commit, then write the marker."""
     conn = connect(rd, write=True)
@@ -259,9 +259,9 @@ def write_txn(rd, decisions=False, resume=False):
     try:
         conn.execute("BEGIN IMMEDIATE")
         restored = "legacy_restored" in (_meta(conn) or {})
-        if restored and decisions and not resume:
+        if restored and decisions:
             raise Retired()
-        if not restored or resume:
+        if not restored and not skip_import:
             import_legacy_decisions(conn, rd)
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('decisions_imported', ?)", (now_iso(),))
         yield conn
@@ -381,11 +381,10 @@ def restore_legacy_decisions(rd):
 
 def reimport_decisions(rd):
     """Import the legacy file's unseen ids and clear the rollback flag. -> records imported."""
-    with write_txn(rd, resume=True) as conn:
-        before = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
-        import_legacy_decisions(conn, rd)
+    with write_txn(rd, skip_import=True) as conn:
+        count = import_legacy_decisions(conn, rd)
         conn.execute("DELETE FROM meta WHERE key = 'legacy_restored'")
-        return conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] - before
+        return count
 
 
 # --- messages --------------------------------------------------------------
