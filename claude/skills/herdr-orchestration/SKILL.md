@@ -478,17 +478,9 @@ Correlate these independent facts, all keyed to the same `task_id`/
    resuming/re-briefing the implement worker, or Contract re-pin (`references/auto-actions.md`) -- never dispatch review. Exit 2
    (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an
    integrity halt: surface it and stop advancing this task; never dispatch
-   review, never re-pin to clear it. Exit 3 (contract file missing) tries
-   one recovery first: in the parent directory of the task's frozen spec
-   (`plan_artifacts` entry with `kind: spec`), find the `contract-*.json`
-   whose sha256 equals `contract_sha256`; exactly one match -> copy it
-   byte-for-byte to `<worktree>/<contract_path>` (an ignored path outside
-   the orchestrator edit guard's guarded set), re-read the sha, and re-run
-   this gate once; no `plan_artifacts` (mech task) or no match -> the same
-   integrity halt. Exit 5 fires
-   only on a valid record lacking pin fields -- the grandfather path (task
-   predates contracts): warn `[WARNING] no contract pinned (pre-contract
-task)` and treat this gate as passed. This gate augments facts 1-5; it
+   review, never re-pin to clear it. Exits 3 (contract file missing) and 5
+   (no pin fields): read `references/contract-pinning.md` ("Verify-contract
+   exits"). This gate augments facts 1-5; it
    never replaces them. Every `write-task` in sections 4-6 rewrites the FULL
    record -- always carry `contract_path`, `contract_sha256`, and
    `merge_check` forward from the prior record on every status transition.
