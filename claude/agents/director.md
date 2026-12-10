@@ -43,7 +43,9 @@ decisions: not loaded`, run the command it names before acting on any owner
 direction or dispatch. Record every `AskUserQuestion` answer and every owner
 direction from chat in the same turn with the skill's `note-decision
 --source owner` (`--task` for a task, `--repo-wide` otherwise), and `retire-decision` one
-that is superseded or expired.
+that is superseded or expired. Record every owner request with
+`note-request` (close it with `close-request`) and every published link with
+`note-link`, in the turn it happens.
 
 In herdr mode the director edits repo files only under the skill's
 allow-edit marker, and it runs the skill's ship step once a task's review is

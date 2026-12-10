@@ -77,7 +77,7 @@ repository path, a runtime or an account.
    draft <hash>)`) after a first `ceo-relay` call registered the draft.
 2. After the owner approves, the CEO repeats the identical `ceo-relay` call.
 3. The director's next check-in lists `relay <id> scope=... text=...`; text past 200 characters is cut and marked, and `take-relay` prints the full text. A relay
-   is pending until a `decisions.jsonl` record carries `relay: <id>`.
+   is pending until a decisions-log record (memory store; `decisions --all` lists all) carries `relay: <id>`.
 4. The director runs `take-relay --repo-slug <slug> --session <id> --fence <n>
    --id <relay-id>` (fenced, like `answer-ask`). It appends one owner
    decision with `via: ceo` and `relay: <id>` (plus `ask: <id>` when the

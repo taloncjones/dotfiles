@@ -438,11 +438,13 @@ import sys
 
 hooks = json.load(open("claude/settings.json.tmpl"))["hooks"]
 gate = [{"type": "command", "command": "~/.claude/hooks/pr_post_guard.py"}]
+memory = [{"type": "command", "command": "~/.claude/hooks/director_memory.py"}]
 pre_gate = [{"type": "command", "command": "~/.claude/hooks/opaque_label_hint.py"}] + gate
 post = [e for e in hooks["PostToolUse"] if e.get("matcher") == "AskUserQuestion"]
 pre = [e for e in hooks["PreToolUse"] if e.get("matcher") == "AskUserQuestion"]
 ok = (
-    len(post) == 1 and post[0]["hooks"] == gate and hooks["UserPromptSubmit"] == [{"hooks": gate}]
+    len(post) == 1 and post[0]["hooks"] == gate + memory
+    and hooks["UserPromptSubmit"] == [{"hooks": gate + memory}]
     and len(pre) == 1 and pre[0]["hooks"] == pre_gate
 )
 sys.exit(0 if ok else 1)

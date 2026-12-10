@@ -3,8 +3,9 @@ import type { Hook, Register } from 'claude-code'
 
 import type {
   FleetLease,
+  FleetLinkRow,
+  FleetRequestRow,
   FleetPrRow,
-  FleetAskRow,
   FleetQueueRow,
   FleetSnapshot,
   FleetTab,
@@ -20,8 +21,9 @@ import {
   age,
   boardHref,
   clip,
+  safeHttps,
   jiraHref,
-  parseAsks,
+  parsePanel,
   parseQueue,
   plain,
   queueTitle,
@@ -49,7 +51,7 @@ import {
 import type { FleetStack } from './fleet'
 
 type Dollar = Parameters<Hook<'session.start'>>[0]
-type Kind = 'tasks' | 'prs' | 'archive' | 'deadlines' | 'board'
+type Kind = 'tasks' | 'prs' | 'archive' | 'deadlines' | 'board' | 'panel'
 
 const PANE = 'herdr-fleet'
 const TASK_TICK_MS = 15000
@@ -66,6 +68,7 @@ const EMPTY: FleetSnapshot = {
   ghError: null,
   deadlines: null,
   queue: null,
+  panel: null,
   board: null,
   jiraUrl: null,
   readError: null,
@@ -90,8 +93,9 @@ function view(snap: FleetSnapshot) {
   const ghError = snap.ghError && snap.ghError.slug === slug ? snap.ghError : null
   const deadlines = snap.deadlines && snap.deadlines.slug === slug ? snap.deadlines : null
   const queue = snap.queue && snap.queue.slug === slug ? snap.queue : null
+  const panel = snap.panel && snap.panel.slug === slug ? snap.panel : null
   const board = snap.board && snap.board.slug === slug ? snap.board.path : null
-  return { slug, live, archived, prs, ghError, deadlines, queue, board }
+  return { slug, live, archived, prs, ghError, deadlines, queue, panel, board }
 }
 
 function clock(ms: number): string {
@@ -107,6 +111,7 @@ function createFleet($: Dollar, generation: number) {
     archive: null,
     deadlines: null,
     board: null,
+    panel: null,
   }
   const triggered = new Map<Kind, Promise<void>>()
 
@@ -250,15 +255,14 @@ function createFleet($: Dollar, generation: number) {
     slug: string,
     repoRoot: string | null,
   ): Promise<FleetSnapshot['queue']> {
-    const asks = parseAsks(await readText(`${dir}/asks.jsonl`), await readText(`${dir}/decisions.jsonl`))
     const ids = parseQueue(await readText(`${dir}/queue.json`))
-    if (ids === null) return { slug, state: 'unreadable', asks }
+    if (ids === null) return { slug, state: 'unreadable' }
     const rows: FleetQueueRow[] = []
     for (const id of repoRoot === null ? [] : ids) {
       const text = await readText(`${repoRoot}/.todos/pending/${id}.md`)
       if (text !== null) rows.push({ id, title: queueTitle(id, text) })
     }
-    return { slug, state: 'ok', rows, asks }
+    return { slug, state: 'ok', rows }
   }
 
   async function refreshArchive(): Promise<void> {
@@ -356,6 +360,27 @@ function createFleet($: Dollar, generation: number) {
     await publish(slug, s => ({ ...s, deadlines: { slug, at, rows: parseDeadlines(text) } }))
   }
 
+  // Read-only core verb; a failed or unusable run keeps the previous panel.
+  async function refreshPanel(): Promise<void> {
+    const slug = heldSlug((await read($, snapAtom)).lease)
+    if (slug === null) return
+    let panel: FleetSnapshot['panel']
+    try {
+      const core = `${await configDir()}/hooks/herdr_orch_core.py`
+      const ran = await $.process.run(
+        ['python3', core, 'memory', 'panel', '--repo-slug', slug],
+        { timeoutMs: GH_TIMEOUT_MS },
+      )
+      if (ran.exitCode !== 0) return
+      panel = parsePanel(ran.stdout, slug)
+    } catch {
+      return
+    }
+    if (panel === null) return
+    const next = panel
+    await publish(slug, s => ({ ...s, panel: next }))
+  }
+
   // The board file sits under a per-account directory; ask the account-scope CLI which one.
   async function refreshBoard(): Promise<void> {
     const snap = await read($, snapAtom)
@@ -401,6 +426,7 @@ function createFleet($: Dollar, generation: number) {
     archive: refreshArchive,
     deadlines: refreshDeadlines,
     board: refreshBoard,
+    panel: refreshPanel,
   }
 
   function start(kind: Kind): Promise<void> {
@@ -433,12 +459,16 @@ function createFleet($: Dollar, generation: number) {
       triggered.get('archive') ?? forced('archive'),
       triggered.get('deadlines') ?? forced('deadlines'),
       triggered.get('board') ?? forced('board'),
+      forced('panel'),
     ])
   }
 
   return {
     refreshAll,
-    startTasks: () => void start('tasks'),
+    startTasks: () => {
+      void start('tasks')
+      void start('panel')
+    },
     startSlow: () => {
       void start('prs')
       void start('archive')
@@ -475,7 +505,12 @@ type Links = {
   jiraUrl: string | null
   prs: FleetPrRow[]
   stacks: Map<number, FleetStack>
+  taskLinks: Record<string, FleetLinkRow[]>
+  requests: FleetRequestRow[]
 }
+
+const LINK_WIDTH = 5
+const HEADER_LINKS = 3
 
 // The PR URL for a record: the matched open PR's, else the record's own.
 function prHref(r: FleetTaskRow, prs: FleetPrRow[]): string | null {
@@ -520,8 +555,10 @@ function groupLines(
   links: Links,
 ): Line[] {
   const hasKey = grouped.groups.some(g => g.items.some(i => i.row.jiraKey !== null))
+  const newest = (r: FleetTaskRow) => links.taskLinks[r.id]?.[0]
+  const hasLink = grouped.groups.some(g => g.items.some(i => newest(i.row)))
   const minTitle = hasKey ? 12 : 16
-  const baseWidth = width - 6 - 24 - 4 - 3 - (hasKey ? 11 : 0)
+  const baseWidth = width - 6 - 24 - 4 - 3 - (hasKey ? 11 : 0) - (hasLink ? LINK_WIDTH + 1 : 0)
   const stackOf = (r: FleetTaskRow) => {
     const pr = findPr(r, links.prs)
     return pr ? links.stacks.get(pr.number) : undefined
@@ -531,23 +568,40 @@ function groupLines(
     grouped.groups.some(g => g.items.some(i => stackOf(i.row)))
   const titleWidth = Math.max(minTitle, baseWidth - (hasStack ? STACK_WIDTH + 1 : 0))
   const lines: Line[] = []
-  for (const { group, items } of grouped.groups) {
-    lines.push(say(`${GROUP_ICONS[group]} ${group} (${items.length})`))
+  const groups = grouped.groups.slice()
+  if (links.requests.length && !groups.some(g => g.group === 'Your call')) {
+    groups.unshift({ group: 'Your call', items: [] })
+  }
+  for (const { group, items } of groups) {
+    const asked = group === 'Your call' ? links.requests : []
+    lines.push(say(`${GROUP_ICONS[group]} ${group} (${items.length + asked.length})`))
     for (const { row: r, waits, since, isLate } of items) {
       const keyCols: Col[] = hasKey
         ? [[r.jiraKey ?? '', 10, jiraHref(links.jiraUrl, r.jiraKey)]]
         : []
       const stackCols: Col[] = hasStack ? [[stackCell(stackOf(r)), STACK_WIDTH]] : []
+      const link = newest(r)
+      const linkCols: Col[] = hasLink
+        ? [[link?.kind ?? '', LINK_WIDTH, link ? safeHttps(link.url) : null]]
+        : []
       lines.push({
         cells: row([
           [r.prNumber === null ? '' : `#${r.prNumber}`, 6, prHref(r, links.prs)],
           ...stackCols,
+          ...linkCols,
           ...keyCols,
           [fitTitle(plain(r.title), titleWidth), titleWidth, boardHref(links.board, r.todoId)],
           [waits, 24],
           [since === null ? '' : age(readAt - since), 4],
         ]),
         color: isLate ? 'red' : group === 'Your call' ? 'yellow' : undefined,
+      })
+    }
+    const askWidth = Math.max(12, width - 2)
+    for (const req of asked) {
+      lines.push({
+        cells: row([[fitTitle(plain(`? ${req.task ?? 'repo'}: ${req.text}`), askWidth), askWidth]]),
+        color: 'yellow',
       })
     }
   }
@@ -672,14 +726,17 @@ export const register: Register = on => {
     const snap = await read($, snapAtom)
     const tab = await read($, tabAtom)
     const width = Math.max(40, e.props.bodyColumns)
-    const { slug, live, archived, prs: prPart, ghError, deadlines, queue, board } = view(snap)
+    const { slug, live, archived, prs: prPart, ghError, deadlines, queue, panel, board } = view(snap)
     const prs = prPart ? prPart.rows : []
     const active = activeRows(live)
     const done = doneRows(live, archived)
     const queued = queue && queue.state === 'ok' ? visibleQueue(queue.rows, [...live, ...archived]) : []
-    const asks = queue ? queue.asks : []
+    const asks = panel ? panel.asks : []
+    const requests = panel ? panel.requests : []
     const stacks = prStacks(prs)
-    const links: Links = { board, jiraUrl: snap.jiraUrl, prs, stacks }
+    const links: Links = {
+      board, jiraUrl: snap.jiraUrl, prs, stacks, taskLinks: panel ? panel.taskLinks : {}, requests,
+    }
     const tabs: Array<[FleetTab, string, string]> = [
       ['tasks', '1', `tasks (${active.length})`],
       ['prs', '2', `PRs (${prPart ? prs.length : '?'})`],
@@ -696,6 +753,23 @@ export const register: Register = on => {
         width,
       )
     }
+    const drawCells = (cells: Cell[]) =>
+      cells.map((cell, j) =>
+        cell.href ? (
+          <Link key={j} href={cell.href}>
+            {plain(cell.text)}
+          </Link>
+        ) : (
+          plain(cell.text)
+        ),
+      )
+    const repoLinkCells: Cell[] = []
+    for (const l of panel ? panel.repoLinks : []) {
+      const href = safeHttps(l.url)
+      if (href === null || repoLinkCells.length >= HEADER_LINKS * 2 - 1) continue
+      if (repoLinkCells.length) repoLinkCells.push({ text: ' | ' })
+      repoLinkCells.push({ text: plain(l.title).slice(0, 30), href })
+    }
     const lines: Line[] = []
     const add = (text: string) => lines.push(say(text))
     if (snap.readError) add(`read failed: ${snap.readError}`)
@@ -704,7 +778,7 @@ export const register: Register = on => {
     } else if (slug !== null) {
       if (tab === 'tasks') {
         const complete = prPart !== null && prs.length < GH_LIMIT
-        if (active.length) {
+        if (active.length || requests.length) {
           lines.push(
             ...groupLines(
               groupRows(active, prs, complete, snap.readAt, deadlines),
@@ -748,6 +822,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text dimColor wrap="truncate-end">{plain(header)}</Text>
+        {repoLinkCells.length > 0 && <Text wrap="truncate-end">{drawCells(repoLinkCells)}</Text>}
         <Box flexDirection="row">
           {tabs.map(([name, hotkey, label]) => (
             <Button
@@ -760,15 +835,7 @@ export const register: Register = on => {
         </Box>
         {lines.map((line, i) => (
           <Text key={line.key ?? `line-${i}`} color={line.color} wrap="truncate-end">
-            {line.cells.map((cell, j) =>
-              cell.href ? (
-                <Link key={j} href={cell.href}>
-                  {plain(cell.text)}
-                </Link>
-              ) : (
-                plain(cell.text)
-              ),
-            )}
+            {drawCells(line.cells)}
           </Text>
         ))}
       </Box>

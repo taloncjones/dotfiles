@@ -16,9 +16,10 @@ the lease work is moot until the pane is relaunched. Only `gh` is probed,
 matching pr_post_guard.
 
 After the lease part, every source (startup, resume, clear, compact) appends
-the repo's live decisions block from `herdr_orch_core.py decisions`; a failed
-read adds a one-line WARNING. adopt-rollover already prints the carried notes,
-so the decisions call then passes --no-carry.
+the repo's live owner decisions from `herdr_orch_core.py decisions --owner-only`
+and the memory brief (open owner requests, unacknowledged owner messages) from
+`memory brief`; a failed read adds a one-line WARNING. adopt-rollover already
+prints the carried notes, so the decisions call then passes --no-carry.
 
 When the lease verb exits 0 (this session holds the fence), HOST_SLEEP_NOTE
 follows the lease block: a pointer to the host-sleep re-gate rule in
@@ -51,6 +52,10 @@ HOST_SLEEP_NOTE = (
     "eligible INCOMPLETE gate is re-gated at the same head without asking.\n"
     "Compare the `sec` field of `sysctl -n kern.waketime` with the gate\n"
     "launch's `started_ns` (Unix nanoseconds; divide by 1000000000)."
+)
+MEMORY_WARNING = (
+    "[WARNING] herdr memory: not loaded; run python3 ~/.claude/hooks/"
+    "herdr_orch_core.py memory brief --repo-path {cwd}"
 )
 DECISIONS_WARNING = (
     "[WARNING] herdr decisions: not loaded; run python3 ~/.claude/hooks/"
@@ -94,7 +99,7 @@ def decisions_text(cwd, no_carry):
     one-line WARNING when the verb fails (the director then reads it by hand)."""
     if not CORE.is_file():  # a hook copied away from the core has nothing to read
         return ""
-    cmd = [sys.executable, str(CORE), "decisions", "--repo-path", cwd]
+    cmd = [sys.executable, str(CORE), "decisions", "--repo-path", cwd, "--owner-only"]
     if no_carry:
         cmd.append("--no-carry")
     try:
@@ -106,6 +111,24 @@ def decisions_text(cwd, no_carry):
         return ""
     if result.returncode != 0:
         return DECISIONS_WARNING.format(cwd=shlex.quote(cwd))
+    return result.stdout.strip()
+
+
+def memory_text(cwd):
+    """The owner-request and unacknowledged-message brief, "" when there is none,
+    or the one-line WARNING when the verb fails."""
+    if not CORE.is_file():
+        return ""
+    cmd = [sys.executable, str(CORE), "memory", "brief", "--repo-path", cwd]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                timeout=TIMEOUT_SECS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return MEMORY_WARNING.format(cwd=shlex.quote(cwd))
+    if result.returncode == 3:
+        return ""
+    if result.returncode != 0:
+        return MEMORY_WARNING.format(cwd=shlex.quote(cwd))
     return result.stdout.strip()
 
 
@@ -165,6 +188,9 @@ def main() -> int:
                 parts.append(HOST_SLEEP_NOTE)
     if isinstance(cwd, str) and cwd:
         text = decisions_text(cwd, no_carry=adopted)
+        if text:
+            parts.append(text)
+        text = memory_text(cwd)
         if text:
             parts.append(text)
     if parts:

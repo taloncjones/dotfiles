@@ -1279,6 +1279,8 @@ if sys.argv[1] == "decisions":
     if os.environ.get("FAKE_DEC"):
         print("[INFO] herdr decisions: fake")
     sys.exit(0 if os.environ.get("FAKE_DEC") else 3)
+if sys.argv[1] == "memory":
+    sys.exit(3)
 rc = int(os.environ["FAKE_RC"])
 if rc == 0:
     print("[INFO] herdr director rollover: fake")
@@ -1600,7 +1602,7 @@ F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_S
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
 out=$($CORE note-decision --source owner $A --task some-task --text "  fix N1 only  ")
 printf '%s\n' "$out" | grep -Eqx 'decision: [0-9a-f]{12}'
-LOG=$(find "$FX" -name decisions.jsonl -type f)
+LOG="$FX/dlog"; $CORE memory export-decisions --repo-path "$FX_REPO" > "$LOG"
 test -n "$LOG"
 python3 - "$LOG" <<'PY'
 import json, sys
@@ -1625,10 +1627,10 @@ grep -q -- '--source' "$FX/err"
 if $CORE note-decision $A --source bogus --repo-wide --text bogus >/dev/null 2>&1; then exit 1; fi
 if $CORE note-decision $A --source carry --repo-wide --text carry >/dev/null 2>&1; then exit 1; fi
 if $CORE note-decision $A --source "" --repo-wide --text empty >/dev/null 2>&1; then exit 1; fi
-test -z "$(find "$FX" -name decisions.jsonl -type f)"
+test -z "$($CORE memory export-decisions --repo-path "$FX_REPO")"
 $CORE note-decision $A --source owner --repo-wide --text "owner says" >/dev/null
 $CORE note-decision $A --source director --task t1 --text "director says" >/dev/null
-LOG=$(find "$FX" -name decisions.jsonl -type f)
+LOG="$FX/dlog"; $CORE memory export-decisions --repo-path "$FX_REPO" > "$LOG"
 python3 - "$LOG" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1])]
@@ -1665,8 +1667,8 @@ $CORE note-decision $A --source owner --repo-wide --text "plain owner note" >/de
 $CORE away $A --on >/dev/null
 aid=$($CORE queue-ask $A --repo-wide --question "Ship it?" | awk '{print $2}')
 $CORE answer-ask $A --id "$aid" --text "answered yes" >/dev/null
-LOG=$(find "$FX" -name decisions.jsonl -type f)
-python3 - "$LOG" <<'PY'
+RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
+python3 - "$RD/decisions.jsonl" <<'PY'
 import json, sys
 with open(sys.argv[1], "a") as f:
     base = {"v": 1, "ts": "2026-10-01T00:00:00Z", "session": "x", "fence": 1}
@@ -1676,6 +1678,7 @@ with open(sys.argv[1], "a") as f:
     f.write(json.dumps({**base, "id": "cccccccccccc", "event": "decision", "task": None,
                         "source": "carry", "batch": "B1", "text": "carried thing"}) + "\n")
 PY
+$CORE note-decision $A --source owner --repo-wide --text "triggers import" >/dev/null
 for flags in "" "--no-carry"; do
     o=$($CORE decisions --repo-path "$FX_REPO" --owner-only $flags)
     printf '%s\n' "$o" | grep -q 'plain owner note'
@@ -1708,12 +1711,11 @@ F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_S
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1"
 id=$($CORE note-decision --source owner $A --fence "$F" --repo-wide --text keep)
 id=${id#decision: }
-LOG=$(find "$FX" -name decisions.jsonl -type f)
-n=$(wc -l < "$LOG")
+n=$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')
 if $CORE note-decision --source owner $A --fence $((F + 7)) --repo-wide --text stale >/dev/null 2>&1; then exit 1; fi
 if $CORE retire-decision $A --fence $((F + 7)) --id "$id" >/dev/null 2>&1; then exit 1; fi
 if $CORE note-decision --source owner $A --session 33333333-3333-4333-8333-333333333333 --fence "$F" --repo-wide --text x >/dev/null 2>&1; then exit 1; fi
-test "$(wc -l < "$LOG")" -eq "$n"
+test "$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')" -eq "$n"
 SH
 
 check "decisions: note-decision input validation refuses bad text, scope flags and task id" <<'SH'
@@ -1727,10 +1729,10 @@ if $CORE note-decision --source owner $A --repo-wide --text "$(printf 'a\rb')" >
 if $CORE note-decision --source owner $A --repo-wide --task t1 --text y >/dev/null 2>&1; then exit 1; fi
 if $CORE note-decision --source owner $A --text y >/dev/null 2>&1; then exit 1; fi
 if $CORE note-decision --source owner $A --task ../x --text y >/dev/null 2>&1; then exit 1; fi
-test -z "$(find "$FX" -name decisions.jsonl -type f)"
+test -z "$($CORE memory export-decisions --repo-path "$FX_REPO")"
 $CORE note-decision --source owner $A --repo-wide --text "$(python3 -c 'print("x" * 500)')" >/dev/null
 $CORE note-decision --source owner $A --task never-recorded --text ok >/dev/null
-test "$(wc -l < "$(find "$FX" -name decisions.jsonl -type f)")" -eq 2
+test "$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')" -eq 2
 SH
 
 check "queue: set-queue writes the ordered todos and an empty call clears them" <<'SH'
@@ -1793,11 +1795,10 @@ id=${id#decision: }
 $CORE decisions --repo-path "$FX_REPO" | grep -q 'retry in 10 minutes'
 test "$($CORE retire-decision $A --id "$id")" = "retired: $id"
 test -z "$($CORE decisions --repo-path "$FX_REPO")"
-LOG=$(find "$FX" -name decisions.jsonl -type f)
-n=$(wc -l < "$LOG")
+n=$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')
 test "$($CORE retire-decision $A --id "$id")" = "decision: $id already retired"
 if $CORE retire-decision $A --id 000000000000 >/dev/null 2>&1; then exit 1; fi
-test "$(wc -l < "$LOG")" -eq "$n"
+test "$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')" -eq "$n"
 SH
 
 check "decisions: terminal and archived task entries drop, unknown-task and repo-wide stay" <<'SH'
@@ -1805,6 +1806,7 @@ S1=11111111-1111-4111-8111-111111111111
 F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S1 --host h --pid $$)
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
 RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
+printf 'not json\n[1]\n{"v":2,"event":"decision","text":"other version","ts":"2026-10-07T00:00:00Z"}\n' >> "$RD/decisions.jsonl"
 for t in t-open t-failed t-abandoned t-merged t-archived t-unknown; do
     $CORE note-decision --source owner $A --task $t --text "note for $t" >/dev/null
 done
@@ -1815,7 +1817,6 @@ printf '{"status":"failed"}' > "$RD/tasks/t-failed.json"
 printf '{"status":"abandoned"}' > "$RD/tasks/t-abandoned.json"
 printf '{"status":"merged"}' > "$RD/tasks/t-merged.json"
 printf '{"status":"merged"}' > "$RD/archive/2026-09/tasks/t-archived.json"
-printf 'not json\n[1]\n{"v":2,"event":"decision","text":"other version","ts":"2026-10-07T00:00:00Z"}\n' >> "$(find "$FX" -name decisions.jsonl -type f)"
 b=$($CORE decisions --repo-path "$FX_REPO")
 for t in t-open t-unknown repo; do printf '%s\n' "$b" | grep -q "note for $t "; done
 for t in t-failed t-abandoned t-merged t-archived; do ! printf '%s\n' "$b" | grep -q "note for $t "; done
@@ -1832,7 +1833,7 @@ roll() {
         --carry "$1" --ack-secs 1 --poll-secs 0.1 >/dev/null || true
 }
 roll "$(printf 'first note\nsecond note')"
-LOG=$(find "$FX" -name decisions.jsonl -type f)
+LOG="$FX/dlog"; $CORE memory export-decisions --repo-path "$FX_REPO" > "$LOG"
 python3 - "$LOG" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1])]
@@ -1852,6 +1853,7 @@ roll ""
 test -z "$($CORE decisions --repo-path "$FX_REPO")"
 long=$(python3 -c 'print("".join(chr(97 + i % 26) for i in range(1200)))')
 roll "$long"
+$CORE memory export-decisions --repo-path "$FX_REPO" > "$LOG"
 python3 - "$LOG" "$long" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1])]
@@ -1978,10 +1980,15 @@ F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_S
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
 id=$($CORE note-decision --source owner $A --repo-wide --text "keep me")
 id=${id#decision: }
-LOG=$(find "$FX" -name decisions.jsonl -type f)
-printf '%s\n' '{"v":1,"event":"retire","id":"r1r1r1r1r1r1","retires":["x"]}' \
-    '{"v":1,"event":"decision","id":["x"],"text":"bad id","ts":"2026-10-08T00:00:00Z"}' \
-    '{"v":1,"event":"retire","id":"r2r2r2r2r2r2","retires":{"k":1}}' >> "$LOG"
+python3 - "$(find "$FX" -name memory.sqlite3 -type f)" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+for i, rec in enumerate(('{"v":1,"event":"retire","id":"r1r1r1r1r1r1","retires":["x"]}',
+                         '{"v":1,"event":"decision","id":["x"],"text":"bad id","ts":"2026-10-08T00:00:00Z"}',
+                         '{"v":1,"event":"retire","id":"r2r2r2r2r2r2","retires":{"k":1}}')):
+    db.execute("INSERT INTO decisions (id, rec) VALUES (?, ?)", ("bad%d" % i, rec))
+db.commit()
+PY
 b=$($CORE decisions --repo-path "$FX_REPO")
 printf '%s\n' "$b" | grep -Eqx -- "- [0-9]{4}-[0-9]{2}-[0-9]{2} repo: keep me \[$id\]"
 if printf '%s\n' "$b" | grep -q 'bad id'; then exit 1; fi
@@ -1993,16 +2000,16 @@ check "decisions: an append after a torn line starts on a new line" <<'SH'
 S1=11111111-1111-4111-8111-111111111111
 F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S1 --host h --pid $$)
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
+RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
+printf '%s' '{"v":1,"event":"decision","id":"ffff' > "$RD/decisions.jsonl"
 id=$($CORE note-decision --source owner $A --repo-wide --text "retire me")
 id=${id#decision: }
-LOG=$(find "$FX" -name decisions.jsonl -type f)
-printf '%s' '{"v":1,"event":"decision","id":"ffff' >> "$LOG"
 test "$($CORE retire-decision $A --id "$id")" = "retired: $id"
-test "$(wc -l < "$LOG")" -eq 3
-test "$(sed -n 2p "$LOG")" = '{"v":1,"event":"decision","id":"ffff'
+test "$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')" -eq 2
+! $CORE memory export-decisions --repo-path "$FX_REPO" | grep -q ffff
 test -z "$($CORE decisions --repo-path "$FX_REPO")"
 $CORE note-decision --source owner $A --repo-wide --text "after the tear" >/dev/null
-test "$(wc -l < "$LOG")" -eq 4
+test "$($CORE memory export-decisions --repo-path "$FX_REPO" | wc -l | tr -d ' ')" -eq 3
 $CORE decisions --repo-path "$FX_REPO" | grep -q 'repo: after the tear \['
 SH
 
@@ -2013,14 +2020,14 @@ F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_S
 RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
 $CORE note-decision --source owner $A --repo-wide --text "stays live" >/dev/null
-chmod 0400 "$RD/decisions.jsonl"
+chmod 0400 "$RD/memory.sqlite3"
 PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-socks/$$.sock \
     $CORE rollover --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" --session $S1 --fence "$F" \
     --carry "carry note" --ack-secs 1 --poll-secs 0.1 > "$FX/o" 2> "$FX/e" && rc=0 || rc=$?
-chmod 0600 "$RD/decisions.jsonl"
+chmod 0600 "$RD/memory.sqlite3"
 test "$rc" = 1
 tail -n 1 "$FX/o" | grep -q '^rollover: carry notes not saved; this session keeps the lease$'
-grep -q '^\[WARNING\] rollover: carry notes not saved to .*/decisions.jsonl (Permission denied)$' "$FX/e"
+grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (memory: store write failed (attempt to write a readonly database))$' "$FX/e"
 if grep -q '^pane run ' "$FX/herdr.log"; then exit 1; fi
 grep -qx 'pane close w9:p2' "$FX/herdr.log"
 test ! -e "$RD/rollover-pending.json"
@@ -2037,14 +2044,14 @@ S1=11111111-1111-4111-8111-111111111111
 F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S1 --host h --pid $$ --messaging-socket /tmp/cc-socks/$$.sock)
 RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
-mkdir "$RD/decisions.jsonl"
+mkdir "$RD/memory.sqlite3"
 PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-socks/$$.sock \
     $CORE rollover --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" --session $S1 --fence "$F" \
     --carry "carry note" --ack-secs 1 --poll-secs 0.1 > "$FX/o" 2> "$FX/e" && rc=0 || rc=$?
-chmod 0600 "$RD/decisions.jsonl" 2>/dev/null || true
+chmod 0600 "$RD/memory.sqlite3" 2>/dev/null || true
 test "$rc" = 1
 tail -n 1 "$FX/o" | grep -q '^rollover: carry notes not saved; this session keeps the lease$'
-grep -q '^\[WARNING\] rollover: carry notes not saved to .*/decisions.jsonl (Is a directory)$' "$FX/e"
+grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (memory: unreadable store)$' "$FX/e"
 if grep -q '^pane run ' "$FX/herdr.log"; then exit 1; fi
 grep -qx 'pane close w9:p2' "$FX/herdr.log"
 test ! -e "$RD/rollover-pending.json"
@@ -2062,14 +2069,14 @@ F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_S
 RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
 A="--repo-path $FX_REPO --runtime claude --repo-slug $FX_SLUG --session $S1 --fence $F"
 $CORE note-decision --source owner $A --repo-wide --text "stays live" >/dev/null
-chmod 0000 "$RD/decisions.jsonl"
+chmod 0000 "$RD/memory.sqlite3"
 PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-socks/$$.sock \
     $CORE rollover --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" --session $S1 --fence "$F" \
     --carry "carry note" --ack-secs 1 --poll-secs 0.1 > "$FX/o" 2> "$FX/e" && rc=0 || rc=$?
-chmod 0600 "$RD/decisions.jsonl" 2>/dev/null || true
+chmod 0600 "$RD/memory.sqlite3" 2>/dev/null || true
 test "$rc" = 1
 tail -n 1 "$FX/o" | grep -q '^rollover: carry notes not saved; this session keeps the lease$'
-grep -q '^\[WARNING\] rollover: carry notes not saved to .*/decisions.jsonl (Permission denied)$' "$FX/e"
+grep -q '^\[WARNING\] rollover: carry notes not saved to .*/memory.sqlite3 (memory: store missing after migration; see state-layout.md recovery)$' "$FX/e"
 if grep -q '^pane run ' "$FX/herdr.log"; then exit 1; fi
 grep -qx 'pane close w9:p2' "$FX/herdr.log"
 test ! -e "$RD/rollover-pending.json"
@@ -2097,8 +2104,8 @@ while [ $i -lt 10 ]; do
 done
 $CORE decisions --repo-path "$R2" | tail -n 1 > "$FX/last"
 RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
-mv "$RD/decisions.jsonl" "$FX/log.bak"
-mkdir "$RD/decisions.jsonl"
+mv "$RD/memory.sqlite3" "$FX/log.bak"
+mkdir "$RD/memory.sqlite3"
 printf '{"hook_event_name":"SessionStart","source":"startup","agent_type":"director","session_id":"22222222-2222-4222-8222-222222222222","cwd":"%s"}' "$R2" \
   | HERDR_ENV=1 python3 "$REPO_ROOT/claude/hooks/director_rollover.py" > "$FX/h"
 python3 - "$FX/last" "$FX/h" "$R2" <<'PY'
@@ -2108,8 +2115,8 @@ assert line.startswith("(") and line.endswith(")") and "older omitted; full list
 argv = shlex.split(line[:-1].split("full list: ", 1)[1])
 assert argv[argv.index("--repo-path") + 1] == sys.argv[3], argv
 c = json.load(open(sys.argv[2]))["hookSpecificOutput"]["additionalContext"]
-last = c.splitlines()[-1]
 prefix = "[WARNING] herdr decisions: not loaded; run "
+last = [l for l in c.splitlines() if l.startswith(prefix)][-1]
 assert last.startswith(prefix), last
 argv = shlex.split(last[len(prefix):])
 assert argv[argv.index("--repo-path") + 1] == sys.argv[3], argv
@@ -2134,7 +2141,7 @@ export WORKFLOW_PERSONAL_ACCOUNT=1
 S1=11111111-1111-4111-8111-111111111111
 F=$($CORE claim-owner --repo-path "$W" --runtime claude --repo-slug "$WS" --session $S1 --host h --pid $$)
 $CORE note-decision --source owner --repo-slug "$WS" --session $S1 --fence "$F" --repo-wide --text "personal note" >/dev/null
-test -f "$HOME/.claude/herdr-orch/$WS/decisions.jsonl"
+test -f "$HOME/.claude/herdr-orch/$WS/memory.sqlite3"
 $CORE decisions --repo-path "$W" | grep -q 'repo: personal note \['
 test -z "$(env -u WORKFLOW_PERSONAL_ACCOUNT $CORE decisions --repo-path "$W")"
 SH

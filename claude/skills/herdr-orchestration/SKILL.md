@@ -189,9 +189,9 @@ transitions, start no kickoff or dispatch in the same turn, then roll over.
    already on disk; do not restate it. This pane closes after the handover,
    so pass the notes with `--carry` (at most 4000 characters, one note per
    line); the new director sees them as `carried:` lines. The same notes
-   also land in `decisions.jsonl` and show in the decisions block until the
+   also land in the log and show in the decisions block until the
    next rollover. If that log write fails, the verb prints `[WARNING]
-   rollover: carry notes not saved to decisions.jsonl` on stderr, closes the
+   rollover: carry notes not saved` on stderr, closes the
    new pane and keeps this lease (`handover-failed`, `carry-unsaved`); fix the
    log and roll over again.
 3. Run in the foreground, with a Bash timeout of 300000 ms:
@@ -395,8 +395,8 @@ decisions` block at every session start. Only its owner entries are
 authoritative: do not re-ask a listed owner decision. When it ends with an `older omitted` line, run the
 `--all` command it names before acting on any owner direction or starting any
 dispatch. On `[WARNING] herdr decisions: not loaded`, run the command it
-names the same way. `decisions.jsonl` is described in
-`references/state-layout.md`.
+names the same way. Record owner messages with `note-request` or `ack-message`,
+links with `note-link` (`references/state-layout.md`).
 
 A gated post (a review, a thread reply, a comment on another author's PR, a
 body that mentions someone, a Jira comment) is asked as
