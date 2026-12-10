@@ -172,14 +172,14 @@ def _parse_instant(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def select_marker(
+def select_marker_entry(
     comments,
     trusted_authors: set[str],
     marker_re=MARKER_RE,
     prefix: str = MARKER_PREFIX,
     require_findings: bool = True,
-) -> dict | None:
-    """Latest trusted round comment's marker, or None. Fail-closed.
+) -> tuple[dict, dict] | None:
+    """(selected comment entry, its marker) for the latest trusted round comment, or None.
 
     Selection precedes validation. The newest trusted comment that looks like a
     round comment (starts with ``prefix``) wins; if it is malformed, that is an
@@ -208,16 +208,29 @@ def select_marker(
             # in time; silently dropping it could revive an older approval over
             # a newer CHANGES. Fail closed instead.
             raise GateInputError("marker comment has invalid created_at/id")
-        candidates.append((instant, cid, shaped, markers, body))
+        candidates.append((instant, cid, shaped, markers, body, entry))
     if not candidates:
         return None
     candidates.sort(key=lambda item: (item[0], item[1]))
-    _, _, shaped, markers, body = candidates[-1]
+    _, _, shaped, markers, body, entry = candidates[-1]
     if shaped != 1 or len(markers) != 1:
         raise GateInputError("latest co-review comment has an ambiguous or unparsable marker")
     if require_findings and not _has_findings_body(body):
         raise GateInputError("latest co-review comment has a marker but no findings table")
-    return markers[0]
+    return entry, markers[0]
+
+
+def select_marker(
+    comments,
+    trusted_authors: set[str],
+    marker_re=MARKER_RE,
+    prefix: str = MARKER_PREFIX,
+    require_findings: bool = True,
+) -> dict | None:
+    """Latest trusted round comment's marker, or None. Fail-closed."""
+    found = select_marker_entry(
+        comments, trusted_authors, marker_re, prefix, require_findings)
+    return None if found is None else found[1]
 
 
 def _first_top_level_line(body: str) -> str:

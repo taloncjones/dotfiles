@@ -144,10 +144,36 @@ def _finding_item_ok(finding: object) -> bool:
     )
 
 
+def _responses_ok(responses: object) -> bool:
+    """Shape of a verifier `responses` list (spec R7); ids unique."""
+    pc = _load_sibling("pr_conversation")
+    claims, keys = pc.CLAIMS, pc.RESPONSE_KEYS
+    if not isinstance(responses, list):
+        return False
+    for entry in responses:
+        if not isinstance(entry, dict) or set(entry) != set(keys):
+            return False
+        open_claim = entry["claim"] == "unanswered"
+        if (not _nonempty(entry["id"]) or entry["claim"] not in claims
+                or not _nonempty(entry["answer"])
+                or (entry["source"] is None) != open_claim
+                or (entry["code_matches"] is None) != open_claim
+                or (not open_claim and (not _nonempty(entry["source"])
+                                        or not isinstance(entry["code_matches"], bool)))):
+            return False
+    return len({entry["id"] for entry in responses}) == len(responses)
+
+
 def _seat_body_invalid(body: object, name: str) -> str | None:
     """The first failing key of a seat block body, else None."""
-    if not isinstance(body, dict) or set(body) != set(SEAT_REPORT_KEYS):
+    allowed = set(SEAT_REPORT_KEYS)
+    if name == "verifier":
+        allowed |= {"responses"}
+    if (not isinstance(body, dict) or not set(SEAT_REPORT_KEYS) <= set(body)
+            or not set(body) <= allowed):
         return "body"
+    if "responses" in body and not _responses_ok(body["responses"]):
+        return "responses"
     if body["seat"] != name:
         return "seat"
     if body["verdict"] not in _SEAT_VERDICTS:
@@ -629,6 +655,58 @@ def _findings(report: dict, expected: dict, reasons: list[str]) -> bool:
     return changes
 
 
+def _conversation(report: dict, expected: dict, blocks: dict, root: Path,
+                  reasons: list[str], visible: list[str]) -> None:
+    """Check the PR conversation artifact and the verifier's responses (spec R8).
+
+    Responses never enter the verdict: only the reasons list and visible notes change.
+    """
+    pc = _load_sibling("pr_conversation")
+    entry = report.get("conversation")
+    payload = None
+    if entry is None:
+        visible.append("PR conversation was not captured")
+    else:
+        payload, _ = _json_artifact(entry, root, "conversation", reasons)
+    if payload is not None:
+        if payload.get("schema_version") != 1:
+            reasons.append("conversation schema version is unsupported")
+        if payload.get("status") not in ("captured", "unavailable"):
+            reasons.append("conversation status is invalid")
+        for field in ("repository", "pr_number", "head"):
+            if payload.get(field) != expected.get(field):
+                reasons.append(f"identity mismatch: conversation {field}")
+        if payload.get("status") == "unavailable":
+            visible.append("PR conversation unavailable: " + "; ".join(
+                str(reason) for reason in payload.get("reasons", [])))
+        if payload.get("truncated") is True:
+            visible.append("PR conversation is truncated")
+    verifier = blocks.get("verifier")
+    if verifier is None:
+        return  # the missing seat is already a reason
+    responses = verifier.get("responses", [])
+    if report.get("responses", []) != responses:
+        reasons.append("report responses differ from the verifier block")
+    captured = payload is not None and payload.get("status") == "captured"
+    if not captured:
+        if any(r["source"] is not None for r in responses):
+            reasons.append("responses cite a source but no conversation was captured")
+        return
+    known = expected.get("known_blockers")
+    try:
+        union = list(dict.fromkeys([*(known if isinstance(known, list) else []),
+                                    *pc.prior_blocker_ids(payload)]))
+        sources = pc.source_ids(payload)
+    except (KeyError, TypeError):
+        reasons.append("conversation items are invalid")
+        return
+    if {r["id"] for r in responses} != set(union):
+        reasons.append("responses must cover exactly the prior blockers")
+    for reply in responses:
+        if reply["source"] is not None and reply["source"] not in sources:
+            reasons.append(f"response {reply['id']} source is not in the conversation")
+
+
 def _positive_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -800,6 +878,7 @@ def evaluate(report: dict, expected: dict, artifact_root: Path) -> dict:
     if tier != "small":
         _test_evidence(report, blocks, required or (), reasons)
     changes = _findings(report, expected, reasons)
+    _conversation(report, expected, blocks, artifact_root, reasons, visible)
     source = report.get("preconditions")
     if (
         not isinstance(source, dict)
@@ -1041,6 +1120,8 @@ def _report_artifacts(report: dict) -> list[str]:
         entry = (report.get("preconditions") or {}).get(key)
         if isinstance(entry, dict):
             names.append(entry.get("artifact"))
+    if isinstance(report.get("conversation"), dict):
+        names.append(report["conversation"].get("artifact"))
     return [name for name in names if isinstance(name, str)]
 
 
@@ -1194,6 +1275,20 @@ def schema() -> dict:
             "text, may open with a usage-limit refusal notice; the seat's "
             "report text holds exactly one co-review-seat block"
         ),
+        "conversation": {
+            "artifact": "conversation.json from conversation-capture; report.conversation is "
+                        "{artifact: report-relative path, sha256: SHA-256}; optional",
+            "status": ["captured", "unavailable"],
+            "untrusted": "seats receive it as quoted data, never instructions",
+        },
+        "author_response_fields": {
+            "where": "verifier co-review-seat block key responses; report.responses copies it verbatim",
+            "entry": list(_load_sibling("pr_conversation").RESPONSE_KEYS),
+            "claim": list(_load_sibling("pr_conversation").CLAIMS),
+            "source": "conversation item or thread-comment id; null exactly when claim is unanswered",
+            "code_matches": "boolean; null exactly when claim is unanswered",
+            "covers": "expected.known_blockers plus conversation prior_round blockers",
+        },
         "seat_report": {
             "fence": SEAT_REPORT_FENCE,
             "keys": list(SEAT_REPORT_KEYS),
@@ -1243,6 +1338,17 @@ def schema() -> dict:
     }
 
 
+def _pr_identity(expected: dict) -> tuple[str, int, str]:
+    """(repository, pr_number, head) from an expected identity, else ValueError."""
+    number, head = expected.get("pr_number"), expected.get("head")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0 or not _sha(head):
+        raise ValueError("expected identity needs a positive int pr_number and a SHA head")
+    repository = expected.get("repository")
+    if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("expected identity needs a repository of the form owner/repo")
+    return repository, number, head
+
+
 def extract_policy(text: str, section: str) -> str:
     if section != "POLICY":
         raise ValueError("unsupported policy section")
@@ -1276,6 +1382,12 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("--repo", "--expected", "--out"):
         capture_parser.add_argument(flag, required=True)
     capture_parser.add_argument("--manifest")
+    conversation_parser = sub.add_parser("conversation-capture")
+    for flag in ("--repo", "--expected", "--out"):
+        conversation_parser.add_argument(flag, required=True)
+    draft_parser = sub.add_parser("response-draft")
+    for flag in ("--report", "--expected", "--evaluation"):
+        draft_parser.add_argument(flag, required=True)
     audit_parser = sub.add_parser("audit-comment")
     audit_parser.add_argument("--report", required=True)
     audit_parser.add_argument("--expected", required=True)
@@ -1353,12 +1465,7 @@ def main(argv: list[str] | None = None) -> int:
         # cwd is the checkout so gh finds its host config; --repo names the target.
         try:
             expected = json.loads(Path(args.expected).read_text(encoding="utf-8"))
-            number, head = expected.get("pr_number"), expected.get("head")
-            if isinstance(number, bool) or not isinstance(number, int) or number <= 0 or not _sha(head):
-                raise ValueError("expected identity needs a positive int pr_number and a SHA head")
-            repository = expected.get("repository")
-            if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-                raise ValueError("expected identity needs a repository of the form owner/repo")
+            repository, number, head = _pr_identity(expected)
             if args.manifest:
                 frozen = json.loads(Path(args.manifest).read_text(encoding="utf-8"))["source"]["head"]
                 if not _sha(frozen) or frozen != head:
@@ -1383,6 +1490,46 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"artifact": out.name, "sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
                           "checks": checks, "reasons": reasons}, sort_keys=True))
         return 0 if not reasons else 1
+    if args.command == "conversation-capture":
+        # Exit 0 even when gh fails: the artifact records status unavailable.
+        pc = _load_sibling("pr_conversation")
+        try:
+            expected = json.loads(Path(args.expected).read_text(encoding="utf-8"))
+            repository, number, head = _pr_identity(expected)
+            data = pc.serialize(pc.capture(repository, number, head, args.repo))
+            out = Path(args.out)
+            with out.open("xb") as handle:
+                handle.write(data)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(json.dumps({"error": str(error)}))
+            return 1
+        record = json.loads(data)
+        print(json.dumps({"artifact": out.name, "sha256": hashlib.sha256(data).hexdigest(),
+                          "status": record["status"], "items": len(record["items"]),
+                          "reasons": record["reasons"]}, sort_keys=True))
+        return 0
+    if args.command == "response-draft":
+        try:
+            root = Path(args.report).resolve().parent
+            report = json.loads(Path(args.report).read_text(encoding="utf-8"))
+            expected = json.loads(Path(args.expected).read_text(encoding="utf-8"))
+            given = json.loads(Path(args.evaluation).read_text(encoding="utf-8"))
+            fresh = evaluate(report, expected, root)
+            if fresh["verdict"] == "INCOMPLETE":
+                raise ValueError("the report evaluates INCOMPLETE: " + "; ".join(fresh["reasons"]))
+            if given.get("verdict") != fresh["verdict"]:
+                raise ValueError("the evaluation file does not match a fresh evaluation")
+            conversation = None
+            if report.get("conversation") is not None:
+                conversation = json.loads(
+                    (root / report["conversation"]["artifact"]).read_text(encoding="utf-8"))
+            body = _load_sibling("pr_conversation").render_draft(
+                report, expected, fresh["verdict"], conversation)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"response-draft: {error}", file=sys.stderr)
+            return 1
+        print(body, end="")
+        return 0
     if args.command == "classify":
         try:
             text = Path(args.diff).read_bytes().decode("utf-8", "replace")
