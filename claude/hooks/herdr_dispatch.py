@@ -1894,8 +1894,11 @@ def _row_agent(herdr_cli, row, env):
     except DispatchError as exc:
         return ("gone", None) if str(exc).endswith(": agent_not_found") else ("unknown", None)
     record = result.get("agent")
+    # A pane-addressed row (agent == pane id) names no herdr agent: nameless
+    # hand-started directors match by pane only.
+    by_pane = row["agent"] == row["pane_id"]
     if (result.get("type") != "agent_info" or not isinstance(record, dict)
-            or record.get("name") != row["agent"]
+            or (not by_pane and record.get("name") != row["agent"])
             or not isinstance(record.get("pane_id"), str) or not record["pane_id"]):
         return "unknown", None
     if record["pane_id"] != row["pane_id"]:
@@ -1930,7 +1933,8 @@ _EXIT_DELIVERED_CODES = frozenset({"agent_prompt_stalled", "timeout"})
 _EXIT_GONE_CODES = frozenset({"agent_not_running", "agent_not_found"})
 
 
-def _exit_agent(herdr_cli, row, env):
+def _send_exit(herdr_cli, row, env):
+    """Send /exit. -> "exited", "still-live", or "delivered" (menu and gone wait follow)."""
     try:
         result = _run_herdr(herdr_cli, ["agent", "prompt", row["agent"], "/exit", "--wait",
                                "--timeout", str(EXIT_WAIT_MS)],
@@ -1946,20 +1950,36 @@ def _exit_agent(herdr_cli, row, env):
             return "exited" if _await_gone(herdr_cli, row, env) else "still-live"
         if code not in _EXIT_DELIVERED_CODES:
             return "still-live"
-    if _row_agent(herdr_cli, row, env)[0] != "gone":
-        text = _run_herdr(herdr_cli, ["pane", "read", row["pane_id"], "--source", "detection",
-                                      "--lines", "20"], env=env, json_result=False)
-        if BACKGROUND_EXIT_MENU_RE.search(text):
-            # Target the agent by name, not the pane. herdr resolves TARGET at
-            # call time and refuses with agent_not_found if it is gone, so there
-            # is no occupant snapshot left to go stale between read and send.
-            try:
-                _run_herdr(herdr_cli, ["agent", "send-keys", row["agent"], "1", "enter"],
-                           env=env, json_result=False)
-            except DispatchError as exc:
-                if str(exc).endswith(": agent_not_found"):
-                    return "exited"
-                raise
+    return "delivered"
+
+
+def _answer_exit_menu(herdr_cli, row, env):
+    """Answer the background-work exit menu when it shows. -> "exited" when the
+    send found the agent gone, else None (the caller still awaits gone)."""
+    if _row_agent(herdr_cli, row, env)[0] == "gone":
+        return None
+    text = _run_herdr(herdr_cli, ["pane", "read", row["pane_id"], "--source", "detection",
+                                  "--lines", "20"], env=env, json_result=False)
+    if BACKGROUND_EXIT_MENU_RE.search(text):
+        # Target the agent by name, not the pane. herdr resolves TARGET at
+        # call time and refuses with agent_not_found if it is gone, so there
+        # is no occupant snapshot left to go stale between read and send.
+        try:
+            _run_herdr(herdr_cli, ["agent", "send-keys", row["agent"], "1", "enter"],
+                       env=env, json_result=False)
+        except DispatchError as exc:
+            if str(exc).endswith(": agent_not_found"):
+                return "exited"
+            raise
+    return None
+
+
+def _exit_agent(herdr_cli, row, env):
+    sent = _send_exit(herdr_cli, row, env)
+    if sent != "delivered":
+        return sent
+    if _answer_exit_menu(herdr_cli, row, env) == "exited":
+        return "exited"
     return "exited" if _await_gone(herdr_cli, row, env) else "still-live"
 
 
@@ -2020,6 +2040,168 @@ def _pane_idle(herdr_cli, pane_id, env):
 
 def _await_pane_idle(herdr_cli, pane_id, env):
     return _poll(lambda: _pane_idle(herdr_cli, pane_id, env))
+
+
+def outgoing_identity(herdr_cli, pane_id, adopted, lease_pid, env):
+    """"ok" when the pane's foreground holds the outgoing director's own claude
+    process (recorded pid and start id); else lease-holder, not-outgoing or error."""
+    try:
+        result = _run_herdr(herdr_cli, ["pane", "process-info", "--pane", pane_id], env=env)
+    except DispatchError:
+        return "error"
+    info = result.get("process_info") if isinstance(result, dict) else None
+    foreground = info.get("foreground_processes") if isinstance(info, dict) else None
+    if not isinstance(foreground, list) or not all(isinstance(p, dict) for p in foreground):
+        return "error"
+    if lease_pid is not None and any(p.get("pid") == lease_pid for p in foreground):
+        return "lease-holder"
+    from_pid, from_start = adopted.get("from_pid"), adopted.get("from_pid_start")
+    if not _is_int(from_pid) or not isinstance(from_start, str):
+        return "not-outgoing"
+    if not any(p.get("pid") == from_pid and isinstance(p.get("argv0"), str)
+               and Path(p["argv0"]).name == "claude" for p in foreground):
+        return "not-outgoing"
+    if core.coordination.process_start_id(from_pid) != from_start:
+        return "not-outgoing"
+    return "ok"
+
+
+def outgoing_state(herdr_cli, pane_id, adopted, lease_pid, own_pane, env):
+    """ready, or why the outgoing pane must be left alone. Never raises."""
+    if pane_id == own_pane:
+        return "lease-holder"
+    row = {"agent": pane_id, "pane_id": pane_id}
+    try:
+        found, record = _row_agent(herdr_cli, row, env)
+        if found == "unknown":
+            return "error"
+        if found == "gone":
+            try:
+                _run_herdr(herdr_cli, ["pane", "get", pane_id], env=env)
+            except DispatchError as exc:
+                return "gone" if str(exc).endswith(": pane_not_found") else "error"
+            return "no-agent"
+        status = record.get("agent_status")
+        if status not in core.IDLE_AGENT_STATES:
+            return status if status in ("working", "blocked") else "unknown"
+        identity = outgoing_identity(herdr_cli, pane_id, adopted, lease_pid, env)
+        return "ready" if identity == "ok" else identity
+    except (DispatchError, OSError, ValueError, TypeError):
+        return "error"
+
+
+def close_shell_pane(herdr_cli, pane_id, rd, session, fence, env):
+    """Close a pane whose agent is gone and whose shell is idle. -> closed, gone,
+    busy, changed, stale or error. Never raises."""
+    row = {"agent": pane_id, "pane_id": pane_id}
+    try:
+        if _row_agent(herdr_cli, row, env)[0] != "gone":
+            return "busy"
+        try:
+            _run_herdr(herdr_cli, ["pane", "get", pane_id], env=env)
+        except DispatchError as exc:
+            return "gone" if str(exc).endswith(": pane_not_found") else "error"
+        if not _await_pane_idle(herdr_cli, pane_id, env):
+            return "busy"
+        # Back to back right before the close: herdr has no compare-and-close.
+        verdict, _info = core.outgoing_authority(rd, session, fence)
+        if verdict == "stale":
+            return "stale"
+        if (verdict != "ok" or not _pane_idle(herdr_cli, pane_id, env)
+                or _row_agent(herdr_cli, row, env)[0] != "gone"):
+            return "changed"
+        _run_herdr(herdr_cli, ["pane", "close", pane_id], env=env)
+        return "closed"
+    except (DispatchError, OSError, ValueError, TypeError):
+        return "error"
+
+
+def _stop_word(verdict):
+    """The result word for an authority verdict that is not ok."""
+    return {"stale": "stale", "error": "error"}.get(verdict, "none")
+
+
+def _outgoing_attempt(rd, session, fence, own_pane, herdr_cli, env, info):
+    """Run the close sequence. -> a result word, or "stale" / "none" to stop with no write."""
+    adopted, lease_pid = info["adopted"], info["lease_pid"]
+    pane = adopted["from_pane"]
+    row = {"agent": pane, "pane_id": pane}
+    pending = any(r.get("result") == "exiting" for r in info["outgoing"])
+    state = outgoing_state(herdr_cli, pane, adopted, lease_pid, own_pane, env)
+    if state == "no-agent" and pending:
+        return close_shell_pane(herdr_cli, pane, rd, session, fence, env)
+    if state != "ready":
+        return state
+    verdict, gate = core.outgoing_authority(rd, session, fence)
+    if verdict != "ok":
+        return _stop_word(verdict)
+    if gate["lease_pid"] is not None and gate["lease_pid"] == adopted.get("from_pid"):
+        return "lease-holder"
+    attempt = uuid.uuid4().hex
+    core.append_rollover_event(rd, event="outgoing", handover=adopted["handover"],
+                               session=session, pane=pane, result="exiting", attempt=attempt)
+    verdict, back = core.outgoing_authority(rd, session, fence)
+    if verdict != "ok":
+        return _stop_word(verdict)
+    if not any(r.get("result") == "exiting" and r.get("attempt") == attempt
+               for r in back["outgoing"]):
+        return "error"
+    sent = _send_exit(herdr_cli, row, env)
+    if sent != "exited" and _row_agent(herdr_cli, row, env)[0] != "gone":
+        verdict, gate = core.outgoing_authority(rd, session, fence)
+        if verdict != "ok":
+            return _stop_word(verdict)
+        if gate["lease_pid"] is not None and gate["lease_pid"] == adopted.get("from_pid"):
+            return "lease-holder"
+        if outgoing_identity(herdr_cli, pane, adopted, gate["lease_pid"], env) != "ok":
+            return "exit-incomplete"
+        _answer_exit_menu(herdr_cli, row, env)
+        if not _await_gone(herdr_cli, row, env):
+            return "exit-incomplete"
+    return close_shell_pane(herdr_cli, pane, rd, session, fence, env)
+
+
+def close_outgoing(rd, session, fence, own_pane, herdr_cli, env):
+    """Close the predecessor pane the last handover left open; -> one printed line.
+    Never raises."""
+    verdict, info = core.outgoing_authority(rd, session, fence)
+    if verdict == "stale":
+        return "owner: stale-fence"
+    if verdict == "error":
+        return "outgoing: not checked (rollover log unreadable)"
+    if verdict == "none":
+        return "outgoing: none"
+    adopted = info["adopted"]
+    pane = adopted["from_pane"]
+    if not herdr_cli:
+        result = "error"
+    else:
+        try:
+            result = _outgoing_attempt(rd, session, fence, own_pane, herdr_cli, env, info)
+        except (DispatchError, OSError, ValueError, TypeError, KeyError):
+            result = "error"
+    if result == "stale":
+        return "owner: stale-fence"
+    if result == "none":
+        return "outgoing: none"
+    fields = {}
+    prior = [r for r in info["outgoing"] if r.get("result") in core.OUTGOING_RETRYABLE]
+    if result in core.OUTGOING_RETRYABLE and len(prior) >= 2:
+        fields = {"reason": result}
+        result = "manual"
+    try:
+        core.append_rollover_event(rd, event="outgoing", handover=adopted["handover"],
+                                   session=session, pane=pane, result=result, **fields)
+    except OSError:
+        pass
+    if result == "closed":
+        return f"outgoing: closed pane {pane} (agent idle)"
+    if result == "gone":
+        return f"outgoing: pane {pane} already closed"
+    if result == "manual":
+        return (f"outgoing: pane {pane} left open ({fields['reason']}); "
+                "close it by hand after 3 attempts")
+    return f"outgoing: pane {pane} left open ({result})"
 
 
 START_SLOP_NS = 3 * 10**9  # two whole-second etime reads plus call latency

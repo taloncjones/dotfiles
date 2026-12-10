@@ -4,7 +4,8 @@
    out. The verb stopped this session's watch; on a `watch:` line that says
    `unknown` or `not scanned`, TaskStop the watch task. Make
    `herdr pane close "$HERDR_PANE_ID"` your last tool call; it ends this
-   Claude process. The transcript stays on disk.
+   Claude process. The transcript stays on disk. If this session skips the
+   close, the incoming director closes the idle pane as a backup (below).
 5. `rollover: no ack ... this session keeps the lease (fence <n>)`: the new
    pane is closed and the marker removed. Use fence `<n>` from now on, say
    so in this turn's message, and retry later or ask the human.
@@ -32,6 +33,21 @@ backstop (its `watch:` line says none exists), and run a section-4 check-in
 before any dispatch. On a `[WARNING]` block, or no block, run the section-1
 preflight; its `claim-owner` adopts through the same marker while it is
 valid, and on `BUSY` stop and ask the human.
+
+The block also carries one `outgoing: pane <p> ...` line from a read-only
+`herdr agent get` on the pane this session left: `left open (agent <status>)`,
+`has no agent`, or `not checked (herdr error)`. The outgoing agent is still
+inside its `rollover` call at that moment, so the close runs later. While the
+outgoing agent is idle, or a close is pending, the section-4 check-in prints
+`rollover-outgoing pane=<p> agent=<status>` with a `next: run ... close-outgoing`
+line. `close-outgoing` (fenced) closes the pane only when its agent is idle and
+still the outgoing director's own claude process (pid and start id recorded on
+the `adopted` line). It exits that agent, then closes the pane, and logs
+`outgoing` lines in `rollover.jsonl`. It never closes the pane that holds the
+lease or one whose agent is working. A retryable result (`working`, `blocked`,
+`unknown`, `exit-incomplete`, `busy`, `changed`, `error`) is offered again; the
+third becomes `manual`: close the pane by hand. A `/clear` of the incoming
+director before the close ends the backup.
 
 Every director start (`startup`, `resume`, `clear`, `compact`) also gets the
 `[INFO] herdr decisions` block from the core's `decisions` verb (the decisions
