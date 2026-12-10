@@ -3229,6 +3229,8 @@ def test_claude_reviewer_pane_launch_passes_strict_mcp_config():
             "--settings",
             settings,
             "--strict-mcp-config",
+            "--plugin-dir",
+            str(agent_runtime.USAGE_PLUGIN_DIR),
         ], start
     finally:
         fixture.close()

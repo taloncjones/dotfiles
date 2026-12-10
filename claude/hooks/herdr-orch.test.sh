@@ -16693,5 +16693,178 @@ for bad in (None, 5, "", "ship-a", "ship-a-0123456789AB", "-0123456789ab", "../x
 assert str(c.brief_path("/rd", "T", "ship-a")) == "/rd/tasks/T.ship-a.brief.md"
 PY
 
+check "record-usage: writes one run, ignores a stale seq, folds into status" <<'PY'
+import json, os, subprocess, sys, tempfile, time
+sys.path.insert(0, "claude/hooks")
+import herdr_dispatch as h
+T = os.path.realpath(tempfile.mkdtemp())
+for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID"):
+    os.environ.pop(k, None)
+os.environ.update(CLAUDE_CONFIG_DIR=T + "/cfg", HERDR_COORDINATION_ROOT=T + "/coord")
+os.makedirs(T + "/cfg"); os.makedirs(T + "/coord")
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+WT = T + "/wt"
+def git(*a): return subprocess.run(["git", "-C", WT, "-c", "user.name=t", "-c", "user.email=t@x", *a], capture_output=True, text=True, check=True).stdout.strip()
+subprocess.run(["git", "init", "-q", "-b", "main", WT], check=True)
+git("remote", "add", "origin", "https://example.com/usage-t.git"); git("commit", "-q", "--allow-empty", "-m", "base")
+import importlib.util as u
+sp = u.spec_from_file_location("c", CORE); c = u.module_from_spec(sp); sp.loader.exec_module(c)
+slug = c.repo_slug("https://example.com/usage-t.git")
+rd = T + "/cfg/herdr-orch/" + slug
+os.makedirs(rd + "/tasks"); os.makedirs(rd + "/workspaces")
+etime = subprocess.run(["ps", "-o", "etime=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+started = time.time_ns() - h._etime_seconds(etime) * 10**9
+json.dump({"repo_slug": slug, "role": "implement", "task_id": "td-t"}, open(rd + "/workspaces/wT1.json", "w"))
+json.dump({"v": 1, "task_id": "td-t", "status": "in-progress", "workspace_id": "wT1", "workers": [{
+    "launch_id": "impl-t-1", "phase": "implement", "runtime": "claude", "workspace_id": "wT1", "pane_id": "wT1:p1",
+    "agent": "impl-t", "status": "launched", "runtime_pid": os.getpid(), "runtime_started_ns": started}]}, open(rd + "/tasks/td-t.json", "w"))
+SID = "11111111-2222-3333-4444-555555555555"
+ZERO = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0, turns=1)
+def snap(run, seq, cost=0.5, **main):
+    return json.dumps({"v": 1, "run": run, "seq": seq, "cost_usd_estimate": cost, "agents": {"main": dict(ZERO, **main)}})
+def ru(js, ws="wT1", pane="wT1:p1", env=None):
+    return subprocess.run(["python3", CORE, "record-usage", "--repo-path", WT, "--runtime", "claude", "--session", SID,
+                           "--workspace", ws, "--pane-id", pane, "--json", js], capture_output=True, text=True, env=env)
+def status():
+    return json.loads(subprocess.run(["python3", CORE, "status", "--repo-slug", slug, "--repo-path", WT], capture_output=True, text=True).stdout)
+sidecar = rd + "/tasks/td-t.usage.json"
+r = ru(snap("run-aaaa1", 2, input_tokens=10, output_tokens=5))
+assert r.returncode == 0, r.stderr
+assert json.loads(r.stdout)["input_tokens"] == 10
+before = open(sidecar).read()
+r = ru(snap("run-aaaa1", 1, input_tokens=999))
+assert r.returncode == 0 and open(sidecar).read() == before
+r = ru(snap("run-bbbb2", 1, cost=None, input_tokens=5))
+assert json.loads(r.stdout)["runs"] == 2 and json.loads(r.stdout)["unknown_cost_runs"] == 1
+u_ = status()["td-t"]["usage"]
+assert (u_["input_tokens"], u_["runs"]) == (15, 2), u_
+PY
+
+check "record-usage: refuses invalid snapshots, foreign panes, env mismatch and a bad sidecar" <<'PY'
+import json, os, subprocess, sys, tempfile, time
+sys.path.insert(0, "claude/hooks")
+import herdr_dispatch as h
+T = os.path.realpath(tempfile.mkdtemp())
+for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID"):
+    os.environ.pop(k, None)
+os.environ.update(CLAUDE_CONFIG_DIR=T + "/cfg", HERDR_COORDINATION_ROOT=T + "/coord")
+os.makedirs(T + "/cfg"); os.makedirs(T + "/coord")
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+WT = T + "/wt"
+def git(*a): return subprocess.run(["git", "-C", WT, "-c", "user.name=t", "-c", "user.email=t@x", *a], capture_output=True, text=True, check=True).stdout.strip()
+subprocess.run(["git", "init", "-q", "-b", "main", WT], check=True)
+git("remote", "add", "origin", "https://example.com/usage-t.git"); git("commit", "-q", "--allow-empty", "-m", "base")
+import importlib.util as u
+sp = u.spec_from_file_location("c", CORE); c = u.module_from_spec(sp); sp.loader.exec_module(c)
+slug = c.repo_slug("https://example.com/usage-t.git")
+rd = T + "/cfg/herdr-orch/" + slug
+os.makedirs(rd + "/tasks"); os.makedirs(rd + "/workspaces")
+etime = subprocess.run(["ps", "-o", "etime=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+started = time.time_ns() - h._etime_seconds(etime) * 10**9
+json.dump({"repo_slug": slug, "role": "implement", "task_id": "td-t"}, open(rd + "/workspaces/wT1.json", "w"))
+json.dump({"v": 1, "task_id": "td-t", "status": "in-progress", "workspace_id": "wT1", "workers": [{
+    "launch_id": "impl-t-1", "phase": "implement", "runtime": "claude", "workspace_id": "wT1", "pane_id": "wT1:p1",
+    "agent": "impl-t", "status": "launched", "runtime_pid": os.getpid(), "runtime_started_ns": started}]}, open(rd + "/tasks/td-t.json", "w"))
+SID = "11111111-2222-3333-4444-555555555555"
+ZERO = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0, turns=1)
+def snap(run, seq, cost=0.5, **main):
+    return json.dumps({"v": 1, "run": run, "seq": seq, "cost_usd_estimate": cost, "agents": {"main": dict(ZERO, **main)}})
+def ru(js, ws="wT1", pane="wT1:p1", env=None):
+    return subprocess.run(["python3", CORE, "record-usage", "--repo-path", WT, "--runtime", "claude", "--session", SID,
+                           "--workspace", ws, "--pane-id", pane, "--json", js], capture_output=True, text=True, env=env)
+def status():
+    return json.loads(subprocess.run(["python3", CORE, "status", "--repo-slug", slug, "--repo-path", WT], capture_output=True, text=True).stdout)
+sidecar = rd + "/tasks/td-t.usage.json"
+assert ru(snap("run-aaaa1", 1, input_tokens=-1)).returncode == 2
+assert ru("{\"v\":1}").returncode == 2
+assert ru(snap("run-aaaa1", 1), pane="wT1:p9").returncode == 4
+assert ru(snap("run-aaaa1", 1), ws="wZZ", pane="wZZ:p1").returncode == 4
+env = dict(os.environ, HERDR_ENV="1", HERDR_WORKSPACE_ID="wT1", HERDR_PANE_ID="wT1:p2")
+assert ru(snap("run-aaaa1", 1), env=env).returncode == 3
+assert not os.path.exists(sidecar)
+t = json.load(open(rd + "/tasks/td-t.json")); t["workers"][-1]["runtime_started_ns"] -= 3600 * 10**9
+json.dump(t, open(rd + "/tasks/td-t.json", "w"))
+assert ru(snap("run-aaaa1", 1)).returncode == 4, "wrong incarnation"
+t["workers"][-1]["runtime_started_ns"] += 3600 * 10**9; json.dump(t, open(rd + "/tasks/td-t.json", "w"))
+assert ru(snap("run-aaaa1", 1)).returncode == 0
+open(sidecar, "w").write("{bad")
+assert ru(snap("run-aaaa1", 2)).returncode == 5
+assert open(sidecar).read() == "{bad"
+assert status()["td-t"]["usage"] == {"error": "unreadable"}
+PY
+
+check "usage-status: reads fresh context and the task fold, creates nothing" <<'PY'
+import json, os, subprocess, sys, tempfile, time
+sys.path.insert(0, "claude/hooks")
+import herdr_dispatch as h
+T = os.path.realpath(tempfile.mkdtemp())
+for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID"):
+    os.environ.pop(k, None)
+os.environ.update(CLAUDE_CONFIG_DIR=T + "/cfg", HERDR_COORDINATION_ROOT=T + "/coord")
+os.makedirs(T + "/cfg"); os.makedirs(T + "/coord")
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+WT = T + "/wt"
+def git(*a): return subprocess.run(["git", "-C", WT, "-c", "user.name=t", "-c", "user.email=t@x", *a], capture_output=True, text=True, check=True).stdout.strip()
+subprocess.run(["git", "init", "-q", "-b", "main", WT], check=True)
+git("remote", "add", "origin", "https://example.com/usage-t.git"); git("commit", "-q", "--allow-empty", "-m", "base")
+import importlib.util as u
+sp = u.spec_from_file_location("c", CORE); c = u.module_from_spec(sp); sp.loader.exec_module(c)
+slug = c.repo_slug("https://example.com/usage-t.git")
+rd = T + "/cfg/herdr-orch/" + slug
+os.makedirs(rd + "/tasks"); os.makedirs(rd + "/workspaces")
+etime = subprocess.run(["ps", "-o", "etime=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+started = time.time_ns() - h._etime_seconds(etime) * 10**9
+json.dump({"repo_slug": slug, "role": "implement", "task_id": "td-t"}, open(rd + "/workspaces/wT1.json", "w"))
+json.dump({"v": 1, "task_id": "td-t", "status": "in-progress", "workspace_id": "wT1", "workers": [{
+    "launch_id": "impl-t-1", "phase": "implement", "runtime": "claude", "workspace_id": "wT1", "pane_id": "wT1:p1",
+    "agent": "impl-t", "status": "launched", "runtime_pid": os.getpid(), "runtime_started_ns": started}]}, open(rd + "/tasks/td-t.json", "w"))
+SID = "11111111-2222-3333-4444-555555555555"
+ZERO = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0, turns=1)
+def snap(run, seq, cost=0.5, **main):
+    return json.dumps({"v": 1, "run": run, "seq": seq, "cost_usd_estimate": cost, "agents": {"main": dict(ZERO, **main)}})
+def ru(js, ws="wT1", pane="wT1:p1", env=None):
+    return subprocess.run(["python3", CORE, "record-usage", "--repo-path", WT, "--runtime", "claude", "--session", SID,
+                           "--workspace", ws, "--pane-id", pane, "--json", js], capture_output=True, text=True, env=env)
+def status():
+    return json.loads(subprocess.run(["python3", CORE, "status", "--repo-slug", slug, "--repo-path", WT], capture_output=True, text=True).stdout)
+sidecar = rd + "/tasks/td-t.usage.json"
+os.makedirs(T + "/cfg/herdr-orch/context")
+now = int(time.time())
+ctx = T + "/cfg/herdr-orch/context/" + SID + ".json"
+json.dump({"v": 1, "session_id": SID, "used_pct": 47, "ts": now}, open(ctx, "w"))
+def us(*extra):
+    r = subprocess.run(["python3", CORE, "usage-status", "--repo-path", WT, "--runtime", "claude", "--session", SID, *extra], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+listing = sorted(os.listdir(rd + "/tasks"))
+o = us("--workspace", "wT1", "--pane-id", "wT1:p1")
+assert (o["used_pct"], o["ctx_ts"], o["task_id"], o["task"]) == (47, now, "td-t", None), o
+assert us()["task_id"] is None
+assert sorted(os.listdir(rd + "/tasks")) == listing
+assert ru(snap("run-aaaa1", 1, input_tokens=3)).returncode == 0
+assert us("--workspace", "wT1")["task"]["input_tokens"] == 3
+json.dump({"v": 1, "session_id": SID, "used_pct": 47, "ts": now - 100000}, open(ctx, "w"))
+o = us(); assert o["used_pct"] is None and o["ctx_ts"] is None, o
+PY
+
+check "usage_fold: sums runs, counts distinct subagents, rollover_due keeps its rule" <<'PY'
+import importlib.util as u, os, tempfile, time
+sp = u.spec_from_file_location("c", "claude/hooks/herdr_orch_core.py"); c = u.module_from_spec(sp); sp.loader.exec_module(c)
+a = dict(input_tokens=1, output_tokens=2, cache_read_input_tokens=3, cache_creation_input_tokens=4, turns=1)
+doc = {"v": 1, "runs": {"r1": {"cost_usd_estimate": 0.1, "agents": {"main": a, "x1": a}},
+                        "r2": {"cost_usd_estimate": None, "agents": {"x1": a, "x2": a}}}}
+f = c.usage_fold(doc)
+assert (f["input_tokens"], f["turns"], f["runs"], f["agents"], f["cost_usd_estimate"], f["unknown_cost_runs"]) == (4, 4, 2, 2, 0.1, 1), f
+assert ".usage.json" not in [x for x, _ in c.WATCH_DIRS["tasks"]] + [x for x, _ in c.BACKSTOP_DIRS["tasks"]]
+T = tempfile.mkdtemp(); os.environ["CLAUDE_CONFIG_DIR"] = T
+sid = "11111111-2222-3333-4444-555555555555"
+os.makedirs(T + "/herdr-orch/context")
+import json
+now = time.time()
+json.dump({"v": 1, "session_id": sid, "used_pct": 80, "ts": now}, open(T + "/herdr-orch/context/" + sid + ".json", "w"))
+assert c.fresh_used_pct(sid, now)[0] == 80 and c.rollover_due(T, sid, now) == (80, 45)
+assert c.fresh_used_pct(sid, now + 1000) is None and c.rollover_due(T, sid, now + 1000) is None
+PY
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

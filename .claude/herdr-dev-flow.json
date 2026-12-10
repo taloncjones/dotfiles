@@ -27,6 +27,7 @@
     ".claude/settings.json",
     "claude/settings.json.tmpl",
     "claude/plugins/herdr-fleet/hooks/",
+    "claude/plugins/herdr-usage/hooks/",
     "zsh/claude-account.zsh",
     "zsh/codex-account.zsh",
     "claude/hooks/agent_runtime.py",
