@@ -1985,7 +1985,7 @@ def read_usage_doc(rd, task_id):
         raw = read_payload_text(p)
     except FileNotFoundError:
         return None, "missing"
-    except OSError:
+    except (OSError, ValueError):
         return None, "bad"
     try:
         doc = json.loads(raw)
@@ -1995,7 +1995,10 @@ def read_usage_doc(rd, task_id):
         return None, "bad"
     for run in doc["runs"].values():
         if (not isinstance(run, dict) or not _cost_ok(run.get("cost_usd_estimate"))
-                or not _usage_agents_ok(run.get("agents"))):
+                or not _usage_agents_ok(run.get("agents"))
+                or not isinstance(run.get("seq"), int) or isinstance(run.get("seq"), bool)
+                or not isinstance(run.get("launch_id"), str)
+                or not isinstance(run.get("session_id"), str)):
             return None, "bad"
     return doc, "ok"
 

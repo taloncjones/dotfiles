@@ -16793,6 +16793,74 @@ assert open(sidecar).read() == "{bad"
 assert status()["td-t"]["usage"] == {"error": "unreadable"}
 PY
 
+check "usage sidecar: non-UTF-8 and wrong-typed run fields read as unreadable, never crash" <<'PY'
+import json, os, subprocess, sys, tempfile, time
+sys.path.insert(0, "claude/hooks")
+import herdr_dispatch as h
+T = os.path.realpath(tempfile.mkdtemp())
+for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID"):
+    os.environ.pop(k, None)
+os.environ.update(CLAUDE_CONFIG_DIR=T + "/cfg", HERDR_COORDINATION_ROOT=T + "/coord")
+os.makedirs(T + "/cfg"); os.makedirs(T + "/coord")
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+WT = T + "/wt"
+def git(*a): return subprocess.run(["git", "-C", WT, "-c", "user.name=t", "-c", "user.email=t@x", *a], capture_output=True, text=True, check=True).stdout.strip()
+subprocess.run(["git", "init", "-q", "-b", "main", WT], check=True)
+git("remote", "add", "origin", "https://example.com/usage-t.git"); git("commit", "-q", "--allow-empty", "-m", "base")
+import importlib.util as u
+sp = u.spec_from_file_location("c", CORE); c = u.module_from_spec(sp); sp.loader.exec_module(c)
+slug = c.repo_slug("https://example.com/usage-t.git")
+rd = T + "/cfg/herdr-orch/" + slug
+os.makedirs(rd + "/tasks"); os.makedirs(rd + "/workspaces")
+etime = subprocess.run(["ps", "-o", "etime=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+started = time.time_ns() - h._etime_seconds(etime) * 10**9
+json.dump({"repo_slug": slug, "role": "implement", "task_id": "td-t"}, open(rd + "/workspaces/wT1.json", "w"))
+json.dump({"v": 1, "task_id": "td-t", "status": "in-progress", "workspace_id": "wT1", "workers": [{
+    "launch_id": "impl-t-1", "phase": "implement", "runtime": "claude", "workspace_id": "wT1", "pane_id": "wT1:p1",
+    "agent": "impl-t", "status": "launched", "runtime_pid": os.getpid(), "runtime_started_ns": started}]}, open(rd + "/tasks/td-t.json", "w"))
+SID = "11111111-2222-3333-4444-555555555555"
+ZERO = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0, turns=1)
+def snap(run, seq, cost=0.5, **main):
+    return json.dumps({"v": 1, "run": run, "seq": seq, "cost_usd_estimate": cost, "agents": {"main": dict(ZERO, **main)}})
+def ru(js, ws="wT1", pane="wT1:p1", env=None):
+    return subprocess.run(["python3", CORE, "record-usage", "--repo-path", WT, "--runtime", "claude", "--session", SID,
+                           "--workspace", ws, "--pane-id", pane, "--json", js], capture_output=True, text=True, env=env)
+def status():
+    return json.loads(subprocess.run(["python3", CORE, "status", "--repo-slug", slug, "--repo-path", WT], capture_output=True, text=True).stdout)
+sidecar = rd + "/tasks/td-t.usage.json"
+A = dict(ZERO)
+def run_doc(**over):
+    run = {"launch_id": "impl-t-1", "session_id": SID, "seq": 1, "cost_usd_estimate": 0.1, "agents": {"main": A}}
+    run.update(over)
+    return {"v": 1, "runs": {"run-aaaa1": run}}
+def usage_status():
+    r = subprocess.run(["python3", CORE, "usage-status", "--repo-path", WT, "--runtime", "claude", "--session", SID,
+                        "--workspace", "wT1", "--pane-id", "wT1:p1"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+json.dump({"v": 1, "task_id": "td-u", "status": "in-progress", "workspace_id": "wU1", "workers": []}, open(rd + "/tasks/td-u.json", "w"))
+cases = {
+    "bad utf8": b"\xff\xfe\x00",
+    "string seq": json.dumps(run_doc(seq="3")).encode(),
+    "bool seq": json.dumps(run_doc(seq=True)).encode(),
+    "non-string launch_id": json.dumps(run_doc(launch_id=7)).encode(),
+    "non-string session_id": json.dumps(run_doc(session_id=None)).encode(),
+}
+for name, raw in cases.items():
+    open(sidecar, "wb").write(raw)
+    st = subprocess.run(["python3", CORE, "status", "--repo-slug", slug, "--repo-path", WT], capture_output=True, text=True)
+    assert st.returncode == 0, (name, st.stderr)
+    out = json.loads(st.stdout)
+    assert out["td-t"]["usage"] == {"error": "unreadable"}, (name, out["td-t"])
+    assert "td-u" in out, name
+    assert usage_status()["task"] == {"error": "unreadable"}, name
+    r = ru(snap("run-aaaa1", 9))
+    assert r.returncode == 5, (name, r.returncode, r.stderr)
+    assert open(sidecar, "rb").read() == raw, name
+open(sidecar, "wb").write(json.dumps(run_doc()).encode())
+assert status()["td-t"]["usage"]["runs"] == 1
+PY
+
 check "usage-status: reads fresh context and the task fold, creates nothing" <<'PY'
 import json, os, subprocess, sys, tempfile, time
 sys.path.insert(0, "claude/hooks")
