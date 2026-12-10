@@ -88,6 +88,18 @@ Tested by `install/herdr-manifest.test.sh` (fixtures in `herdr/agent-detection/f
 
 **Claude Code mods:**
 
+`claude/plugins/herdr-usage` is a Claude Code mod that draws one band above
+the prompt (context fill, nearest rate-limit reset, per-task and session token
+totals) in every herdr Claude session. It loads into the director (`director()`
+in `zsh/claude-account.zsh`) and into interactive Claude worker launches
+(`agent_runtime.launch_argv`) with `--plugin-dir` when the directory exists;
+headless Claude and Codex do not load it. It reads and writes state only
+through the core verbs `usage-status` and `record-usage` (a mod cannot import
+outside its folder). On `classic.Stop` it records its running totals into
+`tasks/<id>.usage.json`; `status` folds them per task as `usage`.
+`claude/plugins/herdr-usage/plugin.test.sh` runs `claude plugin validate` and
+`claude plugin test`.
+
 `claude/plugins/herdr-fleet` is a Claude Code mod (hooks module plus
 `$.state` contract) that draws the director's fleet pane. The tasks tab
 groups active tasks by who acts next (Your call, Needs director, Waiting on

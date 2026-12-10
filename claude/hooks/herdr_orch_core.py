@@ -1517,10 +1517,9 @@ def recorded_launch_profile(session):
     return model, effort
 
 
-def rollover_due(rd, session, now=None):
-    """(used_pct, threshold) when this session's fresh context record has
-    reached config rollover_pct, else None. A stale, foreign, oversized or
-    malformed record never triggers; the model never writes the record."""
+def fresh_used_pct(session, now=None):
+    """(used_pct, ts) from this session's fresh context record, else None.
+    A stale, foreign, oversized or malformed record yields None."""
     rec = _read_context_record(session)
     if rec is None:
         return None
@@ -1532,6 +1531,17 @@ def rollover_due(rd, session, now=None):
     now = time.time() if now is None else now
     if not now - CONTEXT_FRESH_SECS <= ts <= now + 60:
         return None
+    return used, ts
+
+
+def rollover_due(rd, session, now=None):
+    """(used_pct, threshold) when this session's fresh context record has
+    reached config rollover_pct, else None. A stale, foreign, oversized or
+    malformed record never triggers; the model never writes the record."""
+    fresh = fresh_used_pct(session, now)
+    if fresh is None:
+        return None
+    used = fresh[0]
     pct = read_config(rd).get("rollover_pct")
     if not isinstance(pct, int) or isinstance(pct, bool) or not 10 <= pct <= 95:
         pct = ROLLOVER_PCT_DEFAULT
@@ -1915,6 +1925,110 @@ def fold_status(events):
         elif ev in _HINTS:
             last_hint = ev
     return {"authoritative": authoritative, "last_hint": last_hint}
+
+
+USAGE_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                "cache_creation_input_tokens", "turns")
+USAGE_MAX_RUNS = 64
+USAGE_MAX_JSON = 64 * 1024
+_USAGE_RUN_RE = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")
+_USAGE_AGENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
+def usage_path(rd, task_id) -> Path:
+    return Path(rd) / "tasks" / f"{task_id}.usage.json"
+
+
+def _count_ok(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _cost_ok(v):
+    return v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)
+                         and math.isfinite(v) and v >= 0)
+
+
+def _usage_agents_ok(agents):
+    if not isinstance(agents, dict) or not 1 <= len(agents) <= 256:
+        return False
+    for key, val in agents.items():
+        if not isinstance(key, str) or not _USAGE_AGENT_RE.fullmatch(key):
+            return False
+        if not isinstance(val, dict) or set(val) != set(USAGE_COUNTS):
+            return False
+        if not all(_count_ok(val[k]) for k in USAGE_COUNTS):
+            return False
+    return True
+
+
+def parse_usage_snapshot(raw):
+    """Validated snapshot dict from the --json text; exit 2 on any violation."""
+    _require(isinstance(raw, str) and len(raw.encode()) <= USAGE_MAX_JSON, "snapshot too large")
+    try:
+        snap = json.loads(raw)
+    except ValueError:
+        _require(False, "snapshot is not JSON")
+    _require(isinstance(snap, dict) and set(snap) == {"v", "run", "seq", "cost_usd_estimate", "agents"},
+             "snapshot keys are wrong")
+    _require(snap["v"] == 1 and not isinstance(snap["v"], bool), "unsupported snapshot version")
+    _require(isinstance(snap["run"], str) and bool(_USAGE_RUN_RE.fullmatch(snap["run"])), "invalid run id")
+    _require(_count_ok(snap["seq"]) and snap["seq"] >= 1, "invalid seq")
+    _require(_cost_ok(snap["cost_usd_estimate"]), "invalid cost estimate")
+    _require(_usage_agents_ok(snap["agents"]), "invalid agents")
+    return snap
+
+
+def read_usage_doc(rd, task_id):
+    """(doc, state): state is "missing", "ok" or "bad" (unreadable or malformed)."""
+    p = usage_path(rd, task_id)
+    try:
+        raw = read_payload_text(p)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError):
+        return None, "bad"
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None, "bad"
+    if not isinstance(doc, dict) or doc.get("v") != 1 or not isinstance(doc.get("runs"), dict):
+        return None, "bad"
+    for run in doc["runs"].values():
+        if (not isinstance(run, dict) or not _cost_ok(run.get("cost_usd_estimate"))
+                or not _usage_agents_ok(run.get("agents"))
+                or not isinstance(run.get("seq"), int) or isinstance(run.get("seq"), bool)
+                or not isinstance(run.get("launch_id"), str)
+                or not isinstance(run.get("session_id"), str)):
+            return None, "bad"
+    return doc, "ok"
+
+
+def usage_fold(doc):
+    """Sum every run's agents; subagents are counted as distinct non-main keys."""
+    fold = {k: 0 for k in USAGE_COUNTS}
+    names = set()
+    cost, unknown = 0.0, 0
+    for run in doc["runs"].values():
+        for name, counts in run["agents"].items():
+            for k in USAGE_COUNTS:
+                fold[k] += counts[k]
+            if name != "main":
+                names.add(name)
+        if run.get("cost_usd_estimate") is None:
+            unknown += 1
+        else:
+            cost += run["cost_usd_estimate"]
+    fold.update(runs=len(doc["runs"]), agents=len(names),
+                cost_usd_estimate=round(cost, 4), unknown_cost_runs=unknown)
+    return fold
+
+
+def task_usage(rd, task_id):
+    """The task's usage fold, None with no sidecar, or an unreadable marker."""
+    doc, state = read_usage_doc(rd, task_id)
+    if state == "missing":
+        return None
+    return usage_fold(doc) if state == "ok" else {"error": "unreadable"}
 
 
 SPEND_KEYS = ("usd", "turns", "launches", "unknown_cost_launches", "skipped_lines")
@@ -6156,6 +6270,124 @@ def _close_outgoing(ns) -> int:
     return 1 if line == "owner: stale-fence" else 0
 
 
+def _runtime_ancestor_ok(row):
+    """True when this process descends from the row's recorded runtime process
+    and that process started within the dispatcher's slop of the record."""
+    import herdr_dispatch  # lazy: herdr_dispatch imports this module
+
+    pid, started = row.get("runtime_pid"), row.get("runtime_started_ns")
+    if pid == os.getpid():
+        return False
+    cur = os.getppid()
+    for _ in range(8):
+        if cur == pid:
+            break
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True,
+                                 text=True, timeout=5, check=False).stdout.strip()
+            cur = int(out)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False
+        if cur < 1:
+            return False
+    else:
+        return False
+    try:
+        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    actual = herdr_dispatch._process_started_ns(pid, cmd) if cmd else None
+    return actual is not None and abs(actual - started) <= herdr_dispatch.START_SLOP_NS
+
+
+def _usage_select(ns):
+    """Pin the payload selection from --repo-path; returns repo dir."""
+    context = repository_context(ns.repo_path)
+    ns.repo_slug = _context_slug(context)
+    ns.runtime = "claude"
+    _require(valid_repo_slug(ns.repo_slug), "invalid repo-slug")
+    select_payload(ns)
+    return repo_dir(ns.repo_slug)
+
+
+def _workspace_task_id(rd, workspace):
+    tid = (read_index(rd, workspace) or {}).get("task_id")
+    return tid if valid_task_id(tid) else None
+
+
+def _record_usage(ns) -> int:
+    """record-usage: upsert one run's usage snapshot into the task sidecar.
+    Exit 0 fold, 2 invalid, 3 not the pane's process, 4 not attributable,
+    5 sidecar unusable."""
+    snap = parse_usage_snapshot(ns.json)
+    _require(valid_workspace_id(ns.workspace) and bool(ns.pane_id), "invalid workspace or pane")
+    if os.environ.get("HERDR_ENV") == "1" and (
+            os.environ.get("HERDR_PANE_ID") != ns.pane_id
+            or os.environ.get("HERDR_WORKSPACE_ID") != ns.workspace):
+        sys.stderr.write("[X] not the designated agent\n")
+        return 3
+    rd = _usage_select(ns)
+    tid = _workspace_task_id(rd, ns.workspace)
+    if tid is None:
+        sys.stderr.write("[X] workspace names no task\n")
+        return 4
+    with owner_transaction(rd):
+        if _workspace_task_id(rd, ns.workspace) != tid:
+            sys.stderr.write("[X] workspace task changed\n")
+            return 4
+        try:
+            task = json.loads(read_payload_text(Path(rd) / "tasks" / f"{tid}.json"))
+        except (OSError, ValueError):
+            task = None
+        workers = task.get("workers") if isinstance(task, dict) else None
+        row = workers[-1] if isinstance(workers, list) and workers else None
+        ok = (isinstance(row, dict) and "runtime" in row
+              and row.get("workspace_id") == ns.workspace and row.get("pane_id") == ns.pane_id
+              and isinstance(row.get("launch_id"), str)
+              and all(isinstance(row.get(k), int) and not isinstance(row.get(k), bool)
+                      for k in ("runtime_pid", "runtime_started_ns")))
+        if not ok or not _runtime_ancestor_ok(row):
+            sys.stderr.write("[X] not the current attempt's runtime\n")
+            return 4
+        doc, state = read_usage_doc(rd, tid)
+        if state == "bad":
+            sys.stderr.write("[X] usage sidecar unreadable\n")
+            return 5
+        if doc is None:
+            doc = {"v": 1, "task_id": tid, "runs": {}}
+        known = doc["runs"].get(snap["run"])
+        if known is not None:
+            if known.get("launch_id") != row["launch_id"] or known.get("session_id") != ns.session:
+                sys.stderr.write("[X] run is bound to another attempt\n")
+                return 4
+            if snap["seq"] <= known.get("seq", 0):
+                print(json.dumps(usage_fold(doc), sort_keys=True))
+                return 0
+        elif len(doc["runs"]) >= USAGE_MAX_RUNS:
+            sys.stderr.write("[X] usage sidecar run limit reached\n")
+            return 5
+        entry = known or {"launch_id": row["launch_id"], "phase": row.get("phase"),
+                          "agent": row.get("agent"), "session_id": ns.session}
+        entry.update(seq=snap["seq"], ts=now_iso(), cost_usd_estimate=snap["cost_usd_estimate"],
+                     agents=snap["agents"])
+        doc["runs"][snap["run"]] = entry
+        write_json_atomic(usage_path(rd, tid), doc)
+    print(json.dumps(usage_fold(doc), sort_keys=True))
+    return 0
+
+
+def _usage_status(ns) -> int:
+    """usage-status: read-only context fill and the task's usage fold."""
+    rd = _usage_select(ns)
+    fresh = fresh_used_pct(ns.session)
+    tid = _workspace_task_id(rd, ns.workspace) if ns.workspace else None
+    print(json.dumps({"v": 1, "used_pct": fresh[0] if fresh else None,
+                      "ctx_ts": fresh[1] if fresh else None, "task_id": tid,
+                      "task": task_usage(rd, tid) if tid else None}, sort_keys=True))
+    return 0
+
+
 def _adopt_rollover(ns) -> int:
     """adopt-rollover: take the lease a rollover handed to this pane.
     Exit 0 INFO, 1 WARNING, 3 silent (no handover names this pane)."""
@@ -7610,6 +7842,19 @@ def _main(argv=None) -> int:
     ro.add_argument("--session", required=True)
     ro.add_argument("--messaging-socket", required=True)
     ro.add_argument("--personal", action="store_true")
+    ru = sub.add_parser("record-usage")
+    ru.add_argument("--repo-path", required=True)
+    ru.add_argument("--runtime", choices=("claude",), default="claude")
+    ru.add_argument("--session", required=True)
+    ru.add_argument("--workspace", required=True)
+    ru.add_argument("--pane-id", required=True)
+    ru.add_argument("--json", required=True)
+    us = sub.add_parser("usage-status")
+    us.add_argument("--repo-path", required=True)
+    us.add_argument("--runtime", choices=("claude",), default="claude")
+    us.add_argument("--session", required=True)
+    us.add_argument("--workspace", default=None)
+    us.add_argument("--pane-id", default=None)
     cm = sub.add_parser("capture-message")
     cm.add_argument("--repo-path", required=True)
     cm.add_argument("--session", required=True)
@@ -7892,6 +8137,12 @@ def _main(argv=None) -> int:
         return _resume_owner(ns)
     if ns.cmd == "adopt-rollover":
         return _adopt_rollover(ns)
+    if ns.cmd == "record-usage":
+        ns.personal = False
+        return _record_usage(ns)
+    if ns.cmd == "usage-status":
+        ns.personal = False
+        return _usage_status(ns)
     if ns.cmd == "decisions":
         return _decisions(ns)
     if ns.cmd == "capture-message":
@@ -10000,6 +10251,7 @@ def _main(argv=None) -> int:
                 "fold": fold_status(by_task.get(tid, [])),
                 "spend": spend,
                 "workers_effort": effort_list,
+                "usage": task_usage(rd, tid) if isinstance(tid, str) and valid_task_id(tid) else None,
             }
         totals["usd"] = round(totals["usd"], 4)
         totals["untracked_launches"] = untracked
