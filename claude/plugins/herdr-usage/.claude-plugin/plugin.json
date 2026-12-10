@@ -1,0 +1,7 @@
+{
+  "name": "herdr-usage",
+  "version": "0.1.0",
+  "author": { "name": "Talon Jones" },
+  "description": "Band above the prompt with context fill, rate-limit reset and token spend; records per-task usage for herdr",
+  "types": "./types/index.d.ts"
+}

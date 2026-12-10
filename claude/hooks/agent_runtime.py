@@ -625,6 +625,9 @@ def _add_dirs(route: dict[str, Any], cwd: str) -> list[str]:
     return selected
 
 
+USAGE_PLUGIN_DIR = Path(__file__).resolve().parents[2] / "claude" / "plugins" / "herdr-usage"
+
+
 def _personal_repository(scope: dict) -> bool:
     if not isinstance(scope, dict):
         raise RouteError("account scope must be an object")
@@ -743,6 +746,8 @@ def launch_argv(
         argv.append("--strict-mcp-config")
     if mode == "headless":
         argv.extend(["-p", "--output-format", "stream-json", "--verbose"])
+    elif USAGE_PLUGIN_DIR.is_dir():
+        argv.extend(["--plugin-dir", str(USAGE_PLUGIN_DIR)])
     return argv
 
 

@@ -672,7 +672,7 @@ def test_slim_boot_roles_launch_without_mcp_servers():
         assert interactive == [
             "claude", "--model", model, "--effort", effort,
             "--permission-mode", "auto", "--settings", settings,
-            "--strict-mcp-config",
+            "--strict-mcp-config", *USAGE_ARGV,
         ], (role, interactive)
         headless = runtime.launch_argv(
             route,
@@ -729,6 +729,18 @@ def test_interactive_read_only_settings_parse_to_two_deny_rules():
     assert settings == {"permissions": {"deny": ["Edit(//w/t/**)", "Write(//w/t/**)"]}}
 
 
+USAGE_ARGV = ["--plugin-dir", str(runtime.USAGE_PLUGIN_DIR)]
+
+
+def test_headless_and_codex_argv_omit_usage_plugin():
+    claude = runtime.resolve_route("claude", "implementation", config={"provisional": True})
+    codex = runtime.resolve_route("codex", "implementation", capabilities=codex_capabilities())
+    for route, mode in ((claude, "headless"), (codex, "interactive"), (codex, "headless")):
+        argv = runtime.launch_argv(route, "/tmp/w", "workspace-write", mode=mode,
+                                   scope={"personal_repository": False})
+        assert "--plugin-dir" not in argv, (route.get("runtime"), mode, argv)
+
+
 def test_full_boot_roles_and_codex_keep_mcp_servers():
     planner = runtime.resolve_route("claude", "planner", config={"provisional": True})
     interactive = runtime.launch_argv(
@@ -746,6 +758,7 @@ def test_full_boot_roles_and_codex_keep_mcp_servers():
         "high",
         "--permission-mode",
         "auto",
+        *USAGE_ARGV,
     ], interactive
     headless = runtime.launch_argv(
         planner,
@@ -949,7 +962,7 @@ def test_claude_add_dirs_require_workspace_write():
     assert argv == [
         "claude", "--model", route["model"], "--effort", route["effort"],
         "--add-dir", str(Path("/tmp/shared-todos").resolve()),
-        "--permission-mode", "auto",
+        "--permission-mode", "auto", *USAGE_ARGV,
     ], argv
     raises(
         runtime.RouteError,
@@ -2991,6 +3004,7 @@ for name, test in (
     ("headless read-only rejects a glob cwd", test_headless_read_only_rejects_glob_cwd),
     ("interactive read-only settings parse to two deny rules",test_interactive_read_only_settings_parse_to_two_deny_rules),
     ("full boot roles and Codex keep MCP servers", test_full_boot_roles_and_codex_keep_mcp_servers),
+    ("headless and Codex argv omit the usage plugin", test_headless_and_codex_argv_omit_usage_plugin),
     ("bounded reviewer run passes strict MCP config", test_bounded_run_passes_strict_mcp_config_for_reviewer),
     ("personal Codex argv requires valid scope", test_personal_repository_codex_argv_disables_atlassian_plugin),
     ("herdr children get the gh shim first on PATH", test_arm_gh_shim_puts_the_shim_first_in_herdr_only),

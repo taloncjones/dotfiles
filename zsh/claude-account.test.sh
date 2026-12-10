@@ -520,7 +520,7 @@ EOF
 chmod +x "$TMP/bin/caffeinate"
 CAFF="$TMP/caff"; export CAFF; : >"$CAFF"
 
-PREFIX='--agent director --settings {"crossSessionInbound":"accept","autoCompactWindow":350000} --plugin-dir '"$REPO"'/claude/plugins/herdr-fleet'
+PREFIX='--agent director --settings {"crossSessionInbound":"accept","autoCompactWindow":350000} --plugin-dir '"$REPO"'/claude/plugins/herdr-fleet --plugin-dir '"$REPO"'/claude/plugins/herdr-usage'
 rec="$TMP/rec"; : >"$rec"
 RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
     zsh -c "cd '$SBHOME/elsewhere' && source '$REPO/$ACCT' && unset HERDR_ENV && director" >/dev/null 2>"$TMP/err"
@@ -569,11 +569,21 @@ run_case "director --afk survives a trailing variadic flag" \
 # With the plugin directory missing, director launches with no --plugin-dir.
 rec="$TMP/rec"; : >"$rec"
 RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
-    zsh -c "cd '$SBHOME/elsewhere' && source '$REPO/$ACCT' && DOTFILES_FLEET_PLUGIN='$TMP/missing' && HERDR_ENV=1 director" >/dev/null 2>&1
+    zsh -c "cd '$SBHOME/elsewhere' && source '$REPO/$ACCT' && DOTFILES_FLEET_PLUGIN='$TMP/missing' && DOTFILES_USAGE_PLUGIN='$TMP/missing' && HERDR_ENV=1 director" >/dev/null 2>&1
 if [ -s "$rec" ] && ! grep -q -- '--plugin-dir' "$rec"; then
     pass "director omits --plugin-dir when the plugin directory is missing"
 else
     fail "director omits --plugin-dir when the plugin directory is missing"
+fi
+
+# A missing usage directory drops only its own --plugin-dir.
+rec="$TMP/rec"; : >"$rec"
+RECORD="$rec" HOME="$SBHOME" PATH="$TMP/bin:$PATH" \
+    zsh -c "cd '$SBHOME/elsewhere' && source '$REPO/$ACCT' && DOTFILES_USAGE_PLUGIN='$TMP/missing' && HERDR_ENV=1 director" >/dev/null 2>&1
+if grep -q -- 'plugins/herdr-fleet' "$rec" && ! grep -q -- 'herdr-usage' "$rec"; then
+    pass "director omits the usage plugin when its directory is missing"
+else
+    fail "director omits the usage plugin when its directory is missing"
 fi
 
 # caffeinate binds to the launch subshell: the stub claude records its pid

@@ -76,6 +76,7 @@ STATE_ROOT/
       <task_id>.done.json             # impl worker completion record
       <task_id>.review.json           # review worker verdict (separate file)
       <task_id>.spend.jsonl           # mech spend ledger (start/end lines)
+      <task_id>.usage.json            # interactive-worker token usage per run (record-usage); not watched
       <task_id>.brief.md              # mech kickoff brief file (--brief-file)
       <task_id>.<agent>.brief.md      # rendered worker brief (render-brief); ship briefs (agent = launch id minus its 12-hex tail) are read by merge-ready, so deleting one makes an override gate unmergeable
       <task_id>.lessons.md            # lesson ledger, director-written, append-only (see Lesson ledger)
@@ -961,6 +962,20 @@ current HEAD are all equal. `changes-requested`, any blocking finding, a
 provenance mismatch, or a dispatched/reviewed/HEAD mismatch is never
 merge-ready. `$CORE confirm-completion` takes the same `--workspace` provenance
 check for the impl `.done.json`.
+
+### `tasks/<task_id>.usage.json` -- interactive usage snapshots
+
+Written by `$CORE record-usage` from the herdr-usage mod on each Stop of an
+interactive worker; replaced per run, never appended, and not in `WATCH_DIRS`
+or `BACKSTOP_DIRS`, so a write wakes nothing. Shape:
+`{"v":1,"task_id":...,"runs":{<run>:{"launch_id","phase","agent","session_id",
+"seq","ts","cost_usd_estimate","agents":{"main"|<agentId>:{input_tokens,
+output_tokens,cache_read_input_tokens,cache_creation_input_tokens,turns}}}}}`.
+The verb accepts a write only from the process the dispatcher recorded
+(`runtime_pid`, `runtime_started_ns`) for the pane's current attempt, keeps at
+most 64 runs, and exits 5 on a malformed file (`status` then shows
+`{"error": "unreadable"}`; rename the file to recover). `$CORE usage-status`
+reads it; `status` adds a `usage` fold per task.
 
 ### `tasks/<task_id>.spend.jsonl` -- mech spend ledger
 
