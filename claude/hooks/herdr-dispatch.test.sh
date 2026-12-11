@@ -8181,8 +8181,8 @@ def test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_cha
                 return "ok", info
             table = idle_exit_table(menu)
             if flip == "identity":
-                # The first process-info proves the process; the pre-keys gate sees it gone.
-                table[("pane", "process-info")] = [out_proc(4242), out_proc(5555)]
+                # The first two process-info calls prove the process (state, pre-/exit); the pre-keys gate sees it gone.
+                table[("pane", "process-info")] = [out_proc(4242), out_proc(4242), out_proc(5555)]
             appended.clear()
             script = OutScript(table)
             with out_patched(script, authority=authority):
@@ -8200,7 +8200,7 @@ def test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wa
     saved = core.append_rollover_event
     core.append_rollover_event = lambda rd, **f: appended.append(f)
     gone = "!agent_not_found"
-    table = {("agent", "get"): [out_agent("idle"), gone], ("pane", "process-info"): [out_proc(4242), out_proc(99)],
+    table = {("agent", "get"): [out_agent("idle"), gone], ("pane", "process-info"): [out_proc(4242), out_proc(4242), out_proc(99)],
              ("agent", "prompt"): [{"type": "agent_prompted"}], ("pane", "get"): [{"type": "pane_info"}],
              ("pane", "close"): [{"type": "ok"}]}
     state = {"idle_waited": False}
@@ -8225,6 +8225,46 @@ def test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wa
     assert ("pane", "close") not in script.verbs(), script.calls
     assert [f["result"] for f in appended] == ["exiting"], appended
 
+
+def test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append():
+    appended = []
+    saved = core.append_rollover_event
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}]}
+    script = OutScript(table)
+    def append(rd, **fields):
+        appended.append(fields)
+        # A new occupant takes the pane while the exiting record is written.
+        table[("pane", "process-info")] = [out_proc(5555)]
+    def authority(rd, session, fence):
+        outgoing = [{"result": "exiting", "attempt": appended[-1]["attempt"]}] if appended else []
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    core.append_rollover_event = append
+    try:
+        with out_patched(script, authority=authority):
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    assert ("agent", "prompt") not in script.verbs(), script.calls
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert line == "outgoing: pane w9:p1 left open (not-outgoing)", line
+
+
+def test_close_shell_pane_rechecks_the_fence_after_the_last_pane_probe():
+    shell = out_proc(99)
+    gone = "!agent_not_found"
+    table = {("agent", "get"): [gone], ("pane", "get"): [{"type": "pane_info"}],
+             ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}
+    script = OutScript(table)
+    def authority(rd, session, fence):
+        # The lease moves once the final agent probe has run.
+        if script.verbs().count(("agent", "get")) >= 2:
+            return "stale", None
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": []}
+    with out_patched(script, authority=authority):
+        got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
+    assert got == "stale", got
+    assert ("pane", "close") not in script.verbs(), script.calls
 
 
 for name, test in (
@@ -8549,6 +8589,10 @@ for name, test in (
      test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_changes),
     ("close outgoing: no pane close after the lease changes during the idle wait",
      test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait),
+    ("close-outgoing sends no /exit when the pane process changes during the exiting append",
+     test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append),
+    ("close_shell_pane rechecks the fence after the last pane probe",
+     test_close_shell_pane_rechecks_the_fence_after_the_last_pane_probe),
 ):
     check(name, test)
 

@@ -2318,12 +2318,17 @@ open(sys.argv[1], "a").write(json.dumps(other, separators=(",", ":")) + "\n")
 PY
 test "$(close_out)" = "outgoing: none"
 test ! -s "$FX/herdr.log"
-# The newest adopted line has no pane.
-python3 - "$LOG" <<'PY'
+# The lease's own adoption (S2, its fence, its handover) loses only from_pane;
+# the foreign line is dropped so the missing pane is the sole cause of the refusal.
+python3 - "$LOG" "$S2" <<'PY'
 import json, sys
-lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-bare = {k: v for k, v in lines[-1].items() if k != "from_pane"}
-open(sys.argv[1], "a").write(json.dumps(dict(bare, session="22222222-2222-4222-8222-222222222222"), separators=(",", ":")) + "\n")
+path, s2 = sys.argv[1:3]
+lines = [json.loads(l) for l in open(path) if l.strip()]
+lines = [r for r in lines if r.get("handover") != "other"]
+own = [r for r in lines if r.get("event") == "adopted" and r.get("session") == s2]
+assert len(own) == 1 and "from_pane" in own[0], own
+del own[0]["from_pane"]
+open(path, "w").write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in lines))
 PY
 kill $OLD
 test "$(close_out)" = "outgoing: none"
