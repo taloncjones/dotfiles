@@ -3394,29 +3394,35 @@ OUTGOING_RETRYABLE = ("working", "blocked", "unknown", "exit-incomplete", "busy"
                       "changed", "error")
 
 
-def outgoing_authority(rd, session, fence):
+def outgoing_authority(rd, session, fence, act=None):
     """May this lease holder close the predecessor pane of the last handover?
 
     -> ("stale", None) when the fence fails; ("error", None) when the log cannot
     be read; ("none", None) when no adoption in
     scope, the lease does not name its successor, or a final result is logged;
-    else ("ok", {"adopted", "outgoing", "lease_pid"}). One owner transaction."""
-    unreadable = False
+    else ("ok", {"adopted", "outgoing", "lease_pid"}). One owner transaction.
+    With act, the verdict is computed inside that transaction and an "ok" runs
+    act(info) before the lock is released; its result lands in info["acted"]."""
     try:
         with owner_transaction(rd) as tx:
             if not tx.check(session, fence):
                 return "stale", None
-            lease = tx.current
             try:
                 text = read_payload_text(Path(rd) / "rollover.jsonl")
             except FileNotFoundError:
                 text = ""
             except (OSError, ValueError):
-                text, unreadable = "", True
+                return "error", None
+            verdict, info = _outgoing_verdict(tx.current, text)
+            if verdict == "ok" and act is not None:
+                info["acted"] = act(info)
+            return verdict, info
     except (OSError, ValueError):
-        return "stale", None
-    if unreadable:
         return "error", None
+
+
+def _outgoing_verdict(lease, text):
+    """(verdict, info) for outgoing_authority from the lease and rollover text."""
     adopted, lines = None, []
     for line in text.splitlines():
         try:

@@ -1961,8 +1961,8 @@ def _answer_exit_menu(herdr_cli, row, env):
     text = _run_herdr(herdr_cli, ["pane", "read", row["pane_id"], "--source", "detection",
                                   "--lines", "20"], env=env, json_result=False)
     if BACKGROUND_EXIT_MENU_RE.search(text):
-        # Target the agent by name, not the pane. herdr resolves TARGET at
-        # call time and refuses with agent_not_found if it is gone, so there
+        # Target the agent by name (the pane id for pane-addressed rows).
+        # herdr resolves TARGET at call time and refuses with agent_not_found if it is gone, so there
         # is no occupant snapshot left to go stale between read and send.
         try:
             _run_herdr(herdr_cli, ["agent", "send-keys", row["agent"], "1", "enter"],
@@ -2103,19 +2103,26 @@ def close_shell_pane(herdr_cli, pane_id, rd, session, fence, env):
             return "gone" if str(exc).endswith(": pane_not_found") else "error"
         if not _await_pane_idle(herdr_cli, pane_id, env):
             return "busy"
-        # authority can wait on the owner lock, so it runs before the final probes;
-        # herdr has no compare-and-close, so probes and close follow back to back.
-        verdict, _info = core.outgoing_authority(rd, session, fence)
+        # The probes and close run inside the owner lock, so the lease cannot move
+        # under them. herdr has no compare-and-close; the shell probe goes last.
+        def probe_and_close(_info):
+            try:
+                gone = _row_agent(herdr_cli, row, env)[0] == "gone"
+                if not gone or not _pane_idle(herdr_cli, pane_id, env):
+                    return "changed"
+                _run_herdr(herdr_cli, ["pane", "close", pane_id], env=env)
+                return "closed"
+            except (DispatchError, OSError, ValueError, TypeError):
+                return "error"
+
+        verdict, info = core.outgoing_authority(rd, session, fence, act=probe_and_close)
         if verdict == "stale":
             return "stale"
+        if verdict == "error":
+            return "error"
         if verdict != "ok":
             return "changed"
-        idle = _pane_idle(herdr_cli, pane_id, env)
-        gone = _row_agent(herdr_cli, row, env)[0] == "gone"
-        if not idle or not gone:
-            return "changed"
-        _run_herdr(herdr_cli, ["pane", "close", pane_id], env=env)
-        return "closed"
+        return info["acted"]
     except (DispatchError, OSError, ValueError, TypeError):
         return "error"
 
@@ -2144,19 +2151,30 @@ def _outgoing_attempt(rd, session, fence, own_pane, herdr_cli, env, info):
     attempt = uuid.uuid4().hex
     core.append_rollover_event(rd, event="outgoing", handover=adopted["handover"],
                                session=session, pane=pane, result="exiting", attempt=attempt)
-    verdict, back = core.outgoing_authority(rd, session, fence)
+
+    def recheck_and_exit(back):
+        # Runs inside the owner lock: status and identity are read again here,
+        # so work started during the lock wait is never sent /exit.
+        if not any(r.get("result") == "exiting" and r.get("attempt") == attempt
+                   for r in back["outgoing"]):
+            return "error"
+        # The pane may have changed hands while the exiting record was written.
+        if back["lease_pid"] is not None and back["lease_pid"] == adopted.get("from_pid"):
+            return "lease-holder"
+        state = outgoing_state(herdr_cli, pane, adopted, back["lease_pid"], own_pane, env)
+        if state != "ready":
+            return state
+        try:
+            return _send_exit(herdr_cli, row, env)
+        except (DispatchError, OSError, ValueError, TypeError):
+            return "error"
+
+    verdict, back = core.outgoing_authority(rd, session, fence, act=recheck_and_exit)
     if verdict != "ok":
         return _stop_word(verdict)
-    if not any(r.get("result") == "exiting" and r.get("attempt") == attempt
-               for r in back["outgoing"]):
-        return "error"
-    # The pane may have changed hands while the exiting record was written.
-    if back["lease_pid"] is not None and back["lease_pid"] == adopted.get("from_pid"):
-        return "lease-holder"
-    identity = outgoing_identity(herdr_cli, pane, adopted, back["lease_pid"], env)
-    if identity != "ok":
-        return identity
-    sent = _send_exit(herdr_cli, row, env)
+    sent = back["acted"]
+    if sent not in ("exited", "delivered", "still-live"):
+        return sent
     if sent != "exited" and _row_agent(herdr_cli, row, env)[0] != "gone":
         verdict, gate = core.outgoing_authority(rd, session, fence)
         if verdict != "ok":

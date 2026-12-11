@@ -8050,7 +8050,12 @@ def out_patched(script, authority=None, start="ps:S"):
              herdr_dispatch._await_pane_idle)
     herdr_dispatch._run_herdr = script
     if authority is not None:
-        core.outgoing_authority = authority
+        def core_authority(rd, session, fence, act=None, authority=authority):
+            verdict, info = authority(rd, session, fence)
+            if verdict == "ok" and act is not None:
+                info = dict(info, acted=act(info))
+            return verdict, info
+        core.outgoing_authority = core_authority
     core.coordination.process_start_id = lambda pid: start
     try:
         yield
@@ -8200,7 +8205,8 @@ def test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wa
     saved = core.append_rollover_event
     core.append_rollover_event = lambda rd, **f: appended.append(f)
     gone = "!agent_not_found"
-    table = {("agent", "get"): [out_agent("idle"), gone], ("pane", "process-info"): [out_proc(4242), out_proc(4242), out_proc(99)],
+    table = {("agent", "get"): [out_agent("idle"), out_agent("idle"), gone],
+             ("pane", "process-info"): [out_proc(4242), out_proc(4242), out_proc(99)],
              ("agent", "prompt"): [{"type": "agent_prompted"}], ("pane", "get"): [{"type": "pane_info"}],
              ("pane", "close"): [{"type": "ok"}]}
     state = {"idle_waited": False}
@@ -8280,6 +8286,32 @@ def test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock():
         got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
     assert got == "changed", got
     assert ("pane", "close") not in script.verbs(), script.calls
+
+
+def test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait():
+    appended = []
+    saved = core.append_rollover_event
+    core.append_rollover_event = lambda rd, **f: appended.append(f)
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}]}
+    script = OutScript(table)
+    calls = {"n": 0}
+    def authority(rd, session, fence):
+        calls["n"] += 1
+        # A human gives the outgoing agent work while the lock is awaited.
+        if len(appended) == 1:
+            table[("agent", "get")] = [out_agent("working")]
+        outgoing = [{"result": "exiting", "attempt": appended[-1]["attempt"]}] if appended else []
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    try:
+        with out_patched(script, authority=authority):
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    assert ("agent", "prompt") not in script.verbs(), script.calls
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert line == "outgoing: pane w9:p1 left open (working)", line
+
 
 
 for name, test in (
@@ -8604,6 +8636,8 @@ for name, test in (
      test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_changes),
     ("close outgoing: no pane close after the lease changes during the idle wait",
      test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait),
+    ("close-outgoing sends no /exit when work starts during the owner lock wait",
+     test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait),
     ("close-outgoing sends no /exit when the pane process changes during the exiting append",
      test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append),
     ("close_shell_pane reprobes after authority waits on the owner lock",
