@@ -53,6 +53,7 @@
     "git/.gitconfig",
     "claude/operating-principles.md",
     "claude/global-instructions.md",
+    "claude/references/",
     "claude/agents/director.md",
     "codex/AGENTS.md"
   ]

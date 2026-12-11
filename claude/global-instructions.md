@@ -1,5 +1,9 @@
 # Global Instructions
 
+On-demand detail lives in `~/.claude/references/` (the dotfiles repo's
+`claude/references/`, linked by `update`); read the named file when a pointer
+below applies.
+
 ## Strict Rules (Non-Negotiable)
 
 These rules are enforced by hooks in Claude Code. Follow them in all tools.
@@ -29,18 +33,11 @@ These rules are enforced by hooks in Claude Code. Follow them in all tools.
   code, diffs, specs, and plans from personal or work repositories. Do not
   ask for account-use approval again. This does not authorize sending
   personal context through a work account or unrelated external actions.
-- Set `export CLAUDE_PERSONAL_ONLY=1` in `~/.zshenv.local` on a personal-only
-  machine. Leave it unset on a work machine that uses both Claude accounts.
-- A checkout or canonical repository owner under `~/Git/personal` selects
-  `~/.claude`, even with inherited work-account settings or an external
-  linked worktree. Shared dotfiles never carry machine account credentials.
-- Work repositories default to the work account. `claude --personal` may use personal quota there; account guards must
-  allow this deliberate override. Default personal subprocesses unset
-  `CLAUDE_CONFIG_DIR`; an explicit `~/.claude` may select a different
-  authentication namespace.
-- Capture the intended account before moving to a temporary review directory.
-  Apply its explicit environment mapping to headless workers and partner
-  reviewers, including removal of `CLAUDE_CONFIG_DIR` for native personal auth.
+- Account mechanics (`CLAUDE_PERSONAL_ONLY`, `~/Git/personal` ownership, the
+  work-repository default, headless worker and reviewer environments): read
+  `~/.claude/references/account-routing.md` before moving to a temporary
+  review directory, before launching a headless worker, reviewer or
+  subprocess, or when an account question comes up.
 
 ## Response Style
 
@@ -106,38 +103,8 @@ one line or a short bullet list each, never paragraphs.
 
 ## Jira
 
-Applies wherever a ticket is created (manually, `/start`, or `reconcile` backfill).
-
-**Titles are executive-summary-friendly — skimmable at a glance; the description holds the detail.**
-
-- Plain-language **outcome or impact**, not implementation. Lead with the result.
-- Imperative or short noun phrase, ~6-10 words.
-- No codenames, filenames, function names, error/fault codes, or unexpanded
-  abbreviations in the title. Those belong in the description.
-- Same title for the ticket and its PR where practical.
-
-```
-GOOD:
-  Fix dropped messages on the device bus
-  Add operating mode for shared resources
-  Stop flash race during firmware update
-
-AVOID:
-  svc: NewMode in Handler::tick()
-  fault-code trace + sensor error at threshold
-  flash race (component-A != component-B)
-```
-
-**Descriptions link everything — no plain-text references.**
-
-- Markdown-link every issue key (`[PROJ-###]($JIRA_URL/browse/PROJ-###)`)
-  and every PR (`[repo #123](https://github.com/<org>/<repo>/pull/123)`,
-  org/repo from `git remote get-url origin`). The editor does not
-  auto-link plain text.
-- Every ticket named in a Related/blocks context also gets a real Jira
-  issue link, created in the same batch as the ticket: Blocks for
-  ordering dependencies (inward = blocker, outward = blocked), Relates
-  for context. At creation time, never as a fixup pass.
+Read `~/.claude/references/jira.md` before creating, retitling or describing
+a Jira ticket, or titling the PR that pairs with one.
 
 ## Worktree Default
 
@@ -163,50 +130,14 @@ orders below are deliberate policy, not hints.
   `co-review` at the branch gate. Do NOT improvise a build plan and jump to
   implementation; do NOT skip the brainstorm/PRD steps even when an
   architecture spec already exists -- treat the existing spec as input.
-- Codex review pipeline (thorough PRD/implement): run `codex-spec-review` on
-  the PRD after writing-specs, a HUMAN gate in normal interactive work;
-  implement via the `Workflow` tool or a herdr implement phase; finish with
-  `co-review` (Claude + Codex) at the branch gate -- the single second-model
-  pass on code.
-- Diagram gate for reviewing changes (the interactive pipeline's PRD->implement
-  and branch gates): before implementation, have the PRD carry a Mermaid
-  diagram matched to the open question -- an as-is/to-be comparison for a change
-  to an existing system, an architecture plus data-flow view for new work, a
-  sequence or state diagram for a component with a hard lifecycle. Draw it at
-  implementation altitude -- the concrete components, calls, and data involved,
-  enough to judge the approach -- so the human reviews the change through the
-  diagram instead of reading every file; a box or arrow is cheaper to correct
-  here than after the misunderstanding spreads. Render it as an Artifact for that
-  review. At the `co-review`/branch gate, emit a diagram of what was actually
-  built and diff it against the approved one for final design sign-off. Mermaid
-  lives in the PRD Markdown and renders natively in GitHub; reach for an
-  HTML/SVG tool only when presentation or interaction matters. In autonomous
-  mode, still produce both diagrams and surface them at the status gates, but do
-  not block. When a diagram records an architectural decision future work depends
-  on -- not a throwaway review question -- persist it in the repo (a Markdown file
-  under `docs/` or beside the code it describes) and reference it from the repo's
-  `CLAUDE.md`/`AGENTS.md`; then read it before planning and update it in the same
-  change when the structure shifts, so it stays living context rather than a stale
-  artifact. The same persist-and-reference habit applies to any other
-  documentation worth keeping current.
-- Autonomous mode (under `/goal`, or when told "be autonomous" / "don't rely on
-  me"): run the WHOLE pipeline end-to-end without pausing at the PRD gate.
-  Codex becomes the review gate -- run `codex-spec-review`,
-  resolve the findings autonomously (fold them back into the PRD), and
-  proceed. The HUMAN-gate wording above applies only to interactive work; in
-  autonomous mode the human gate becomes the Codex gate. Surface a brief status at
-  each gate for visibility, but do not block on approval.
+- Read `~/.claude/references/implementation-pipeline.md` before writing a
+  PRD, at a review gate, when told to run autonomously (`/goal`, "be
+  autonomous"), or in Herd work: it holds the Codex review pipeline and its
+  human gate, the diagram gate, autonomous mode, and the Herd runtime split.
 - Orchestrate multi-task implementation with the `Workflow` tool directly
   (planner/reviewer on the stronger model, workers on cheaper models, per-task
   review). Author the Workflow script to that tiered-routing intent rather than
   relying on a separate orchestration skill.
-- For Herd work, Claude is the default controller, planner, and general
-  implementer. Codex supplies bounded UI implementation, prose, and independent
-  review through the canonical `claude/skills/herdr-orchestration/SKILL.md`
-  recipe; a fresh independent Claude `review-change` reviewer must approve
-  Codex UI edits for task-local readiness. Final co-review remains required for
-  a finished PR. Explicit user standalone runtime choices and existing review
-  gates remain in force.
 - Apply operating-principles "Verify before you claim" before claiming work is done.
 
 ## Code Design
@@ -272,24 +203,7 @@ orders below are deliberate policy, not hints.
 
 ## Plans
 
-When creating or entering plan mode:
-
-1. Check current branch for Jira ticket: `git branch --show-current | grep -oE '[A-Z]+-[0-9]+'`
-2. If Jira ticket found:
-   - Name plan file: `~/.claude/plans/<JIRA-KEY>-<topic-slug>.md` (e.g., `PROJ-123-add-widget.md`)
-   - Start plan with header:
-
-     ```
-     # <JIRA-KEY>: <Ticket Summary>
-
-     Jira: $JIRA_URL/browse/<JIRA-KEY>
-     Branch: <branch-name>
-
-     ## Summary
-     ...
-     ```
-
-3. If no Jira ticket: use default random naming
+Read `~/.claude/references/plans.md` when creating or entering plan mode.
 
 ## Standing Operating Principles
 
