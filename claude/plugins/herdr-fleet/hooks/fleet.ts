@@ -475,6 +475,7 @@ export const PARKED_MS = 3 * 24 * 3600 * 1000
 export const GROUPS: FleetGroup[] = ['Your call', 'Needs director', 'Waiting on reviewers', 'Agents working']
 export const GROUP_ICONS: Record<string, string> = {
   'Your call': '\u{1F514}',
+  'Your requests': '\u{1F4CB}',
   'Needs director': '\u{1F9ED}',
   'Waiting on reviewers': '\u{1F440}',
   'Agents working': '\u{1F916}',
