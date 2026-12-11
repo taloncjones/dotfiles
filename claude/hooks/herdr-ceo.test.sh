@@ -154,7 +154,7 @@ d = json.loads(out)
 assert set(d) == {"root", "poll", "repos"}
 assert d["poll"] == "failed (unavailable)", d["poll"]
 assert set(d["repos"][1]["tasks"][0]) == {"task_id", "status", "pane", "merge", "waiting", "since", "action", "note"}
-assert set(d["repos"][0]) == {"repo_slug", "lease", "open", "pending", "unreadable", "attention", "tasks", "asks"}
+assert set(d["repos"][0]) == {"repo_slug", "lease", "open", "pending", "unreadable", "attention", "tasks", "asks", "scope", "hidden"}
 PYEOF
 
 # --- R6 read-only ---
@@ -918,6 +918,242 @@ else fail "G23 UserPromptSubmit writes the pid map for the payload session" "$(l
 check "G24 a heredoc save with an empty body is refused" test "$(bc "$(printf "python3 $HO save --repo $FOLDER --runtime claude --task ceo-items --brief-file - <<'CEO_BRIEF'\nCEO_BRIEF")")" = 2
 
 expect "G25 an unrelated hook event exits 0" 0 "$(gcall '{"hook_event_name":"Stop","session_id":"s1"}')"
+
+# --- S: fleet scope mark and ceo-scope ---
+SLIB="$TMP/scopelib.py"
+cat > "$SLIB" <<'PYEOF'
+import json, os, subprocess, sys, tempfile, time
+
+CORE = os.environ["CORE"]
+GUARD = os.environ["GUARD"]
+NOW = time.time()
+
+
+class Fx:
+    """Throwaway HOME with one state root, a gate dir and the env the core needs."""
+
+    def __init__(self):
+        self.tmp = tempfile.mkdtemp(dir=os.environ["TMP"])
+        self.root = os.path.join(self.tmp, "home", ".claude", "herdr-orch")
+        self.gate = os.path.join(self.tmp, "gate")
+        os.makedirs(self.root)
+        os.makedirs(self.gate)
+        os.makedirs(os.path.join(self.tmp, "coord"))
+        self.env = dict(os.environ, HOME=os.path.join(self.tmp, "home"), HERDR_COORDINATION_ROOT=os.path.join(self.tmp, "coord"),
+                        DOTFILES_POST_GATE_DIR=self.gate, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID="")
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
+
+    def put(self, rel, obj):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(obj if isinstance(obj, str) else json.dumps(obj) + "\n")
+
+    def owner(self, slug, live, fence):
+        self.put(slug + "/owner.json", {"heartbeat_ts": NOW if live else NOW - 5000, "fence": fence})
+
+    def mark(self, slug, out, fence):
+        self.put(slug + "/fleet-scope.json", {"v": 1, "out": out, "fence": fence, "ts": "2026-12-01T00:00:00Z"})
+
+    def task(self, slug, tid):
+        self.put(f"{slug}/tasks/{tid}.json", {"task_id": tid, "status": "in-progress"})
+
+    def run(self, *args):
+        return subprocess.run([sys.executable, CORE, *args], capture_output=True, text=True, env=self.env, timeout=120)
+
+    def lines(self):
+        r = self.run("fleet-status")
+        assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
+
+    def repos(self):
+        r = self.run("fleet-status", "--json")
+        assert r.returncode == 0, r.stderr
+        return {x["repo_slug"]: x for x in json.loads(r.stdout)["repos"]}
+
+    def scope_file(self, slug):
+        try:
+            return open(os.path.join(self.root, slug, "fleet-scope.json")).read()
+        except FileNotFoundError:
+            return None
+
+    def approve(self, slug, mark_arg):
+        """Rename the pending draft the last unapproved ceo-scope call registered to approved."""
+        p = self.run("ceo-scope", "--repo-slug", slug, mark_arg)
+        assert p.returncode == 3, (p.returncode, p.stdout, p.stderr)
+        h = p.stdout.split("draft=")[1].split()[0]
+        os.rename(os.path.join(self.gate, f"s1.draft-{h}.pending"), os.path.join(self.gate, f"s1.draft-{h}.approved"))
+        return h
+PYEOF
+SENV() { env CORE="$CORE" GUARD="$GUARD" TMP="$TMP" PYTHONPATH="$TMP" "$@"; }
+
+check "S1 an unmarked repository keeps its exact repo and task lines" SENV $PY - <<'PYEOF'
+from scopelib import Fx
+f = Fx()
+f.owner("r-plain", True, 3)
+f.task("r-plain", "t-p")
+lines = f.lines()
+assert "repo r-plain lease=live open=1 pending=0 asks=0" in lines, lines
+assert "  task t-p status=in-progress pane=unknown merge=no waiting=worker since=unknown action=none" in lines, lines
+assert "repos: 1" in lines, lines
+PYEOF
+
+check "S2 a marked repository without a live lease prints one out-of-scope line and no task or ask lines" SENV $PY - <<'PYEOF'
+import re
+from scopelib import Fx
+f = Fx()
+f.owner("r-hidden", False, 4)
+f.mark("r-hidden", True, 4)
+f.task("r-hidden", "t-h")
+f.put("r-hidden/asks.jsonl", {"v": 1, "id": "a1", "event": "ask", "task": "t-h", "question": "go?"})
+f.mark("r-noown", True, None)
+f.put("r-noown/tasks/.keep", "")
+lines = f.lines()
+assert any(re.fullmatch(r"out-of-scope r-hidden open=1 pending=\d+ asks=1", l) for l in lines), lines
+assert any(re.fullmatch(r"out-of-scope r-noown open=0 pending=0 asks=0", l) for l in lines), lines
+assert not any(l.startswith(("repo r-hidden", "  task t-h", "  ask a1")) for l in lines), lines
+assert "repos: 2" in lines, lines
+PYEOF
+
+check "S3 a marked repository with a live lease prints its full block with scope=out" SENV $PY - <<'PYEOF'
+import re
+from scopelib import Fx
+f = Fx()
+f.owner("r-live", True, 5)
+f.mark("r-live", True, 5)
+f.task("r-live", "t-l")
+lines = f.lines()
+assert any(re.fullmatch(r"repo r-live lease=live open=1 pending=\d+ asks=0 scope=out", l) for l in lines), lines
+assert "  task t-l status=in-progress pane=unknown merge=no waiting=worker since=unknown action=none" in lines, lines
+r = f.repos()["r-live"]
+assert (r["scope"], r["hidden"]) == ("out", False), r
+PYEOF
+
+check "S4 a mark set under an older fence is void and the repository shows in scope" SENV $PY - <<'PYEOF'
+import re
+from scopelib import Fx
+f = Fx()
+f.owner("r-void", False, 7)
+f.mark("r-void", True, 6)
+f.task("r-void", "t-v")
+f.put("r-lost/owner.json", "not json\n")
+f.mark("r-lost", True, 3)
+f.put("r-nlost/owner.json", "not json\n")
+f.mark("r-nlost", True, None)
+lines = f.lines()
+assert any(re.fullmatch(r"repo r-void lease=stale open=1 pending=\d+ asks=0( attention=\S+)?", l) for l in lines), lines
+assert "repo r-lost lease=unreadable open=0 pending=0 asks=0" in lines, lines
+assert "repo r-nlost lease=unreadable open=0 pending=0 asks=0" in lines, lines
+repos = f.repos()
+for slug in ("r-void", "r-lost", "r-nlost"):
+    assert (repos[slug]["scope"], repos[slug]["hidden"]) == ("in", False), (slug, repos[slug])
+PYEOF
+
+check "S5 an unreadable mark prints scope=unreadable and hides nothing" SENV $PY - <<'PYEOF'
+from scopelib import Fx
+f = Fx()
+f.owner("r-bad", False, 2)
+f.put("r-bad/fleet-scope.json", "not json\n")
+f.owner("r-wrong", False, 2)
+f.put("r-wrong/fleet-scope.json", '{"v": 1, "out": "yes", "fence": 2}\n')
+lines = f.lines()
+assert "repo r-bad lease=stale open=0 pending=0 asks=0 scope=unreadable" in lines, lines
+assert "repo r-wrong lease=stale open=0 pending=0 asks=0 scope=unreadable" in lines, lines
+assert not any(l.startswith("out-of-scope") for l in lines), lines
+PYEOF
+
+check "S6 JSON keeps every repository with scope and hidden and a hidden one has no attention" SENV $PY - <<'PYEOF'
+from scopelib import Fx
+f = Fx()
+f.owner("r-hidden", False, 4)
+f.mark("r-hidden", True, 4)
+f.put("r-hidden/tasks/t-h.json", {"task_id": "t-h", "status": "reviewed", "review_head_sha": "b" * 40})
+f.put("r-hidden/tasks/t-h.review.json", {"ts": "2026-09-07T10:00:00Z"})
+f.owner("r-plain", False, 1)
+f.put("r-plain/tasks/t-p.json", {"task_id": "t-p", "status": "reviewed", "review_head_sha": "b" * 40})
+f.put("r-plain/tasks/t-p.review.json", {"ts": "2026-09-07T10:00:00Z"})
+repos = f.repos()
+keys = {"repo_slug", "lease", "open", "pending", "unreadable", "attention", "tasks", "asks", "scope", "hidden"}
+assert set(repos) == {"r-hidden", "r-plain"}, repos.keys()
+assert all(set(r) == keys for r in repos.values()), [sorted(r) for r in repos.values()]
+h = repos["r-hidden"]
+assert (h["scope"], h["hidden"], h["attention"], len(h["tasks"]), h["lease"]) == ("out", True, [], 1, "stale"), h
+assert h["pending"] == 1, h
+assert repos["r-plain"]["attention"] == ["director-down"], repos["r-plain"]
+PYEOF
+
+check "S7 ceo-scope needs an owner-approved draft bound to the lease fence then writes that fence" SENV $PY - <<'PYEOF'
+import json, os, re
+from scopelib import Fx
+f = Fx()
+f.owner("r-a", False, 7)
+f.task("r-a", "t-a")
+p = f.run("ceo-scope", "--repo-slug", "r-a", "--out")
+m = re.search(r"^scope: r-a not-approved draft=([0-9a-f]{8})$", p.stdout, re.M)
+assert p.returncode == 3 and m and "lease fence 7" in p.stdout, (p.returncode, p.stdout, p.stderr)
+assert os.path.exists(os.path.join(f.gate, f"s1.draft-{m.group(1)}.pending")) and f.scope_file("r-a") is None
+os.rename(os.path.join(f.gate, f"s1.draft-{m.group(1)}.pending"), os.path.join(f.gate, f"s1.draft-{m.group(1)}.approved"))
+f.owner("r-a", False, 8)
+p = f.run("ceo-scope", "--repo-slug", "r-a", "--out")
+m2 = re.search(r"^scope: r-a not-approved draft=([0-9a-f]{8})$", p.stdout, re.M)
+assert p.returncode == 3 and m2 and m2.group(1) != m.group(1) and f.scope_file("r-a") is None, (p.returncode, p.stdout)
+h = m2.group(1)
+os.rename(os.path.join(f.gate, f"s1.draft-{h}.pending"), os.path.join(f.gate, f"s1.draft-{h}.approved"))
+p = f.run("ceo-scope", "--repo-slug", "r-a", "--out")
+assert p.returncode == 0 and "scope: r-a out" in p.stdout, (p.returncode, p.stdout, p.stderr)
+rec = json.loads(f.scope_file("r-a"))
+assert (rec["v"], rec["out"], rec["fence"], rec["session"], rec["draft"]) == (1, True, 8, "s1", h), rec
+assert os.path.exists(os.path.join(f.gate, f"s1.draft-{h}.spent"))
+assert any(l.startswith("out-of-scope r-a ") for l in f.lines())
+f.approve("r-a", "--in")
+p = f.run("ceo-scope", "--repo-slug", "r-a", "--in")
+assert p.returncode == 0 and "scope: r-a in" in p.stdout, (p.returncode, p.stdout, p.stderr)
+rec = json.loads(f.scope_file("r-a"))
+assert rec["out"] is False and rec["fence"] is None, rec
+assert any(l.startswith("repo r-a ") for l in f.lines())
+PYEOF
+
+check "S8 ceo-scope reports already-out and already-in without a draft and refuses a live lease and an unknown slug" SENV $PY - <<'PYEOF'
+import os
+from scopelib import Fx
+f = Fx()
+f.owner("r-out", False, 4)
+f.mark("r-out", True, 4)
+f.owner("r-in", False, 4)
+f.owner("r-live", True, 4)
+f.put("r-bad/owner.json", "not json\n")
+def pending():
+    return sorted(x for x in os.listdir(f.gate) if x.endswith(".pending"))
+cases = (("r-out", "--out", 0, "scope: r-out already-out"), ("r-in", "--in", 0, "scope: r-in already-in"),
+         ("r-live", "--out", 1, "scope: r-live live-lease"), ("r-bad", "--out", 1, "scope: r-bad unreadable-lease"),
+         ("nosuch", "--out", 1, "scope: nosuch not-a-repo"))
+for slug, flag, rc, want in cases:
+    p = f.run("ceo-scope", "--repo-slug", slug, flag)
+    assert p.returncode == rc and want in p.stdout.splitlines(), (slug, flag, p.returncode, p.stdout, p.stderr)
+    assert pending() == [] and f.scope_file(slug) is None or slug == "r-out", (slug, pending())
+for bad in (["--repo-slug", "r-in"], ["--repo-slug", "r-in", "--out", "--in"], ["--repo-slug", "Bad_Slug", "--out"]):
+    assert f.run("ceo-scope", *bad).returncode == 2, bad
+PYEOF
+
+check "S9 the guard admits ceo-scope only in its exact form and binds the session" SENV $PY - <<'PYEOF'
+import json, os, re, subprocess, sys, tempfile
+gate = tempfile.mkdtemp(dir=os.environ["TMP"])
+env = dict(os.environ, DOTFILES_POST_GATE_DIR=gate)
+verb = "python3 /x/hooks/herdr_orch_core.py ceo-scope"
+def guard(cmd):
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": cmd}}
+    return subprocess.run([sys.executable, os.environ["GUARD"], "--core", "/x/hooks/herdr_orch_core.py", "--folder", "/x/Git/work"],
+                          input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60).returncode
+for cmd in (f"{verb} --repo-slug abc-1 --out", f"{verb} --repo-slug abc-1 --in"):
+    assert guard(cmd) == 0, cmd
+for cmd in (f"{verb} --repo-slug abc --out --in", f"{verb} --repo-slug Bad_Slug --out", f"{verb} --repo-slug abc --out; touch f",
+            f"{verb} --repo-slug abc", f"{verb} --repo-slug abc --out ", f"{verb} --in --repo-slug abc",
+            "python3 /y/hooks/herdr_orch_core.py ceo-scope --repo-slug abc --out"):
+    assert guard(cmd) == 2, cmd
+sids = [x for x in os.listdir(gate) if re.fullmatch(r"pid-\d+\.sid", x)]
+assert len(sids) == 1 and open(os.path.join(gate, sids[0])).read().strip() == "s1", os.listdir(gate)
+PYEOF
+
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
