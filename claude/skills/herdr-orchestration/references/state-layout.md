@@ -975,7 +975,11 @@ The verb accepts a write only from the process the dispatcher recorded
 (`runtime_pid`, `runtime_started_ns`) for the pane's current attempt, keeps at
 most 64 runs, and exits 5 on a malformed file (`status` then shows
 `{"error": "unreadable"}`; rename the file to recover). `$CORE usage-status`
-reads it; `status` adds a `usage` fold per task.
+reads it; `status` adds a `usage` fold per task. A run's `cost_usd_estimate`
+must be null or a number from 0 to 1,000,000 (`USAGE_MAX_COST_USD`); anything
+else is malformed. Both
+verbs take `--personal` to select the personal state root, and the mod
+forwards it when `HERDR_PERSONAL=1`.
 
 ### `tasks/<task_id>.spend.jsonl` -- mech spend ledger
 

@@ -1930,6 +1930,7 @@ def fold_status(events):
 USAGE_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens", "turns")
 USAGE_MAX_RUNS = 64
+USAGE_MAX_COST_USD = 1_000_000
 USAGE_MAX_JSON = 64 * 1024
 _USAGE_RUN_RE = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")
 _USAGE_AGENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -1945,7 +1946,7 @@ def _count_ok(v):
 
 def _cost_ok(v):
     return v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)
-                         and math.isfinite(v) and v >= 0)
+                         and 0 <= v <= USAGE_MAX_COST_USD)
 
 
 def _usage_agents_ok(agents):
@@ -6191,21 +6192,7 @@ def _runtime_ancestor_ok(row):
     import herdr_dispatch  # lazy: herdr_dispatch imports this module
 
     pid, started = row.get("runtime_pid"), row.get("runtime_started_ns")
-    if pid == os.getpid():
-        return False
-    cur = os.getppid()
-    for _ in range(8):
-        if cur == pid:
-            break
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True,
-                                 text=True, timeout=5, check=False).stdout.strip()
-            cur = int(out)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return False
-        if cur < 1:
-            return False
-    else:
+    if not _is_ancestor(pid):
         return False
     try:
         cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True,
@@ -7788,12 +7775,14 @@ def _main(argv=None) -> int:
     ru.add_argument("--workspace", required=True)
     ru.add_argument("--pane-id", required=True)
     ru.add_argument("--json", required=True)
+    ru.add_argument("--personal", action="store_true")
     us = sub.add_parser("usage-status")
     us.add_argument("--repo-path", required=True)
     us.add_argument("--runtime", choices=("claude",), default="claude")
     us.add_argument("--session", required=True)
     us.add_argument("--workspace", default=None)
     us.add_argument("--pane-id", default=None)
+    us.add_argument("--personal", action="store_true")
     cm = sub.add_parser("capture-message")
     cm.add_argument("--repo-path", required=True)
     cm.add_argument("--session", required=True)
@@ -8076,10 +8065,8 @@ def _main(argv=None) -> int:
     if ns.cmd == "adopt-rollover":
         return _adopt_rollover(ns)
     if ns.cmd == "record-usage":
-        ns.personal = False
         return _record_usage(ns)
     if ns.cmd == "usage-status":
-        ns.personal = False
         return _usage_status(ns)
     if ns.cmd == "decisions":
         return _decisions(ns)
