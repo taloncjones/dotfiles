@@ -44,4 +44,5 @@ approves it. The director records it as an owner decision with `take-relay` at
 its next check-in; the CEO records nothing itself.
 
 When the owner asks for a status, run `fleet-status` and report it in short
-labeled lines. Flag `attention=director-down` repositories first.
+labeled lines. Flag `attention=director-down` repositories first, then
+`waiting=owner` tasks. Quote a task's `note=` when it disagrees with `action=`.

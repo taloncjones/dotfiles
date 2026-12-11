@@ -4602,9 +4602,18 @@ def _utc_stamp(value):
 
 
 def pending_since(rd, task):
-    """When the task began waiting: the newest done/review sidecar ts, else
-    the task's updated, else created; None when none parses."""
+    """When the task began waiting: the newest of the done/review sidecar ts
+    and the worker launch times, else the task's updated, else created; None
+    when none parses."""
     stamps = []
+    for w in task.get("workers") or []:
+        ns = w.get("started_ns") if isinstance(w, dict) else None
+        if type(ns) is int and ns > 0:
+            try:
+                stamps.append(datetime.datetime.fromtimestamp(ns // 10**9, datetime.timezone.utc)
+                              .strftime("%Y-%m-%dT%H:%M:%SZ"))
+            except (OverflowError, OSError, ValueError):
+                continue
     for suffix in (".done.json", ".review.json"):
         try:
             rec = json.loads(read_payload_text(Path(rd) / "tasks" / f"{task['task_id']}{suffix}"))
@@ -7392,7 +7401,44 @@ def fleet_repo_slugs(root) -> list:
     return sorted(n for n in names if fleet_repo_ok(root, n))
 
 
-def _fleet_tasks(rd, payload_root):
+PANE_STATUS_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
+
+
+def fleet_pane(task, poll) -> str:
+    """Worker pane state for the task's latest worker row, as herdr reports it."""
+    if poll is None:
+        return "unknown"
+    workers = task.get("workers")
+    row = workers[-1] if isinstance(workers, list) and workers else None
+    if not isinstance(row, dict) or not all(_nonempty_str(row.get(k))
+                                            for k in ("workspace_id", "agent", "pane_id")):
+        return "none"
+    found = _row_agents(row, poll["agents"])
+    if found:
+        status = found[0].get("agent_status")
+        return status if isinstance(status, str) and PANE_STATUS_RE.match(status) else "unknown"
+    if poll["agents_partial"]:
+        return "unknown"
+    return "gone" if row["workspace_id"] in poll["known"] else "absent"
+
+
+def fleet_waiting(task, action, token, ask_tasks) -> str:
+    """Who the task waits on, from records already read; a heuristic."""
+    if task["task_id"] in ask_tasks:
+        return "owner"
+    if action != "none":
+        return "owner" if NEXT_ACTIONS.get(action, ("read",))[0] == "ask" else "director"
+    if token.endswith("?"):
+        return "owner"
+    status = task.get("status")
+    if status == "blocked":
+        return "director"
+    if status in ("in-progress", "review-dispatched"):
+        return "worker"
+    return "none"
+
+
+def _fleet_tasks(rd, payload_root, poll=None, ask_tasks=frozenset()):
     """-> (open task dicts in pending_report order, unreadable count)."""
     unreadable = 0
     try:
@@ -7413,11 +7459,17 @@ def _fleet_tasks(rd, payload_root):
                 continue
             action = pending_action(checkin_facts(rd, task, None, payload_root))
             since = pending_since(rd, task)
+            token = task_state_token(task, task_ship_handoff(rd, task["task_id"], task))
+            pane = fleet_pane(task, poll)
+            waiting = fleet_waiting(task, action, token, ask_tasks)
         except Exception:  # noqa: BLE001 -- one bad record never fails the report
             unreadable += 1
             continue
+        note = task.get("note")
         tasks.append({"task_id": task["task_id"], "status": _fleet_status(task.get("status") or "unknown"),
-                      "action": action, "since": since})
+                      "pane": pane, "merge": "ready" if token == "merge?" else "no",
+                      "waiting": waiting, "since": since, "action": action,
+                      "note": note if isinstance(note, str) else None})
     tasks.sort(key=lambda t: (t["since"] is None, t["since"] or "", t["task_id"]))
     return tasks, unreadable
 
@@ -7426,22 +7478,26 @@ def fleet_report(root, now) -> dict:
     """Read-only rollup of every repository under one state root."""
     payload_root = Path(root).parent
     repos = []
+    poll, reason = _checkin_poll(argparse.Namespace(agents_json=None, workspaces_json=None))
     for slug in fleet_repo_slugs(root):
         rd = Path(root) / slug
         lease = owner_lease(rd, now)
-        tasks, unreadable = _fleet_tasks(rd, payload_root)
         try:
+            live = live_asks(rd)
             asks = [{"id": _fleet_clean(a["id"]), "task": _fleet_clean(a["task"] or "repo-wide"),
                      "question": a["question"]}
-                    for a in live_asks(rd)]
+                    for a in live]
+            ask_tasks = {a["task"] for a in live if a["task"]}
         except (OSError, ValueError):
-            asks = None
+            asks, ask_tasks = None, frozenset()
+        tasks, unreadable = _fleet_tasks(rd, payload_root, poll, ask_tasks)
         pending = sum(1 for t in tasks if t["action"] != "none")
         repos.append({"repo_slug": slug, "lease": lease, "open": len(tasks), "pending": pending,
                       "unreadable": unreadable,
                       "attention": ["director-down"] if lease != "live" and pending else [],
                       "tasks": tasks, "asks": asks})
-    return {"root": str(root), "repos": repos}
+    return {"root": str(root), "poll": "ok" if poll is not None else f"failed ({reason})",
+            "repos": repos}
 
 
 # Open statuses from references/state-layout.md, plus pr-open-pending-merge, paused and unknown.
@@ -7460,7 +7516,7 @@ def _fleet_status(value) -> str:
 
 
 def fleet_text(report) -> str:
-    lines = [f"root: {report['root']}"]
+    lines = [f"root: {report['root']}", f"poll: {report['poll']}"]
     for r in report["repos"]:
         head = (f"repo {r['repo_slug']} lease={r['lease']} open={r['open']} "
                 f"pending={r['pending']} asks={'unreadable' if r['asks'] is None else len(r['asks'])}")
@@ -7470,8 +7526,12 @@ def fleet_text(report) -> str:
             head += " attention=" + ",".join(r["attention"])
         lines.append(head)
         for t in r["tasks"]:
-            lines.append(f"  task {t['task_id']} status={t['status']} action={t['action']} "
-                         f"since={_fleet_clean(t['since'] or 'unknown')}")
+            line = (f"  task {t['task_id']} status={t['status']} pane={t['pane']} merge={t['merge']} "
+                    f"waiting={t['waiting']} since={_fleet_clean(t['since'] or 'unknown')} "
+                    f"action={t['action']}")
+            if t["note"]:
+                line += " note=" + _fleet_clean((t["note"].splitlines() or [""])[0][:120])
+            lines.append(line)
         for a in r["asks"] or []:
             first = _fleet_clean((str(a["question"]).splitlines() or [""])[0][:120])
             lines.append(f"  ask {a['id']} task={a['task']} question={first}")

@@ -48,6 +48,21 @@ repository path, a runtime or an account.
   tasks and no live lease. Values come from `owner_lease`, `pending_report`
   facts and `live_asks`. A record that is a link or not a regular file reads as
   `unreadable`; a directory that is a link is not a repository.
+  A `poll:` line after `root:` reads `poll: ok` or `poll: failed (<reason>)`:
+  one `herdr agent list` and one `herdr workspace list` per run, whatever the
+  repository count. Each task line reads `status=` `pane=` `merge=` `waiting=`
+  `since=` `action=` and an optional `note=`.
+  - `pane=`: herdr's own agent status for the task's latest worker row
+    (`idle`, `working`, `blocked`, `done`); `gone` (workspace open, agent
+    missing), `absent` (workspace not listed), `none` (no worker row) or
+    `unknown` (poll failed, partial list, or unsafe status).
+  - `merge=ready`: record-level only (`task_state_token` reads `merge?`); it
+    reads no git, `gh` or network and is not the `merge-ready` gate.
+  - `waiting=`: `owner` (a live ask, an `ask` action or an owner-wait token),
+    `director`, `worker` or `none`; a heuristic over records.
+  - `since=`: newest of the review or done record and the worker launch time.
+  - `note=`: the director's latest task note, first line cut to 120
+    characters, printed beside `action=` because the two can disagree.
 - `ceo-notice (--repo-slug <slug> | --all-live)`: sends one wake line
   `herdr-wake v=1 repo=<slug> workspace=ceo event=ceo-notice ts=<n> nonce=<hex>`
   through `deliver_wake`, so every `post_wake` socket guard applies. It prints
