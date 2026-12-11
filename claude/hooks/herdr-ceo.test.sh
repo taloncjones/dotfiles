@@ -27,6 +27,20 @@ export HOME="$TMP/home"
 export HERDR_COORDINATION_ROOT="$TMP/coord"
 mkdir -p "$HOME" "$HERDR_COORDINATION_ROOT" "$TMP/emptybin"
 PROOT="$HOME/.claude/herdr-orch"
+# Own herdr stub first on PATH: fails unless HERDR_STUB_AGENTS and HERDR_STUB_WS name fixture JSON; logs each call.
+mkdir -p "$TMP/stubbin"
+cat > "$TMP/stubbin/herdr" <<'STUBEOF'
+#!/bin/sh
+echo "$1 $2" >> "$HERDR_STUB_LOG"
+case "$1 $2" in
+  "agent list") [ -n "${HERDR_STUB_AGENTS:-}" ] && exec cat "$HERDR_STUB_AGENTS" ;;
+  "workspace list") [ -n "${HERDR_STUB_WS:-}" ] && exec cat "$HERDR_STUB_WS" ;;
+esac
+exit 1
+STUBEOF
+chmod +x "$TMP/stubbin/herdr"
+export HERDR_STUB_LOG="$TMP/herdr-calls"
+export PATH="$TMP/stubbin:$PATH"
 WROOT="$HOME/.claude-work/herdr-orch"
 
 pass() { printf 'PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -92,13 +106,13 @@ if [ -z "$bad" ]; then pass "R1 root, repo, runtime and account flags exit 2"; e
 
 # --- R3 text output ---
 want_down='repo p-down lease=stale open=2 pending=2 asks=1 attention=director-down
-  task t-old status=reviewed action=ship since=2026-09-07T10:00:00Z
-  task t-new status=reviewed action=ship since=2026-09-20T10:00:00Z
+  task t-old status=reviewed pane=unknown merge=no waiting=owner since=2026-09-07T10:00:00Z action=ship
+  task t-new status=reviewed pane=unknown merge=no waiting=director since=2026-09-20T10:00:00Z action=ship
   ask a1 task=t-old question=Ship t-old?'
 got_down=$(printf '%s\n' "$out" | sed -n '/^repo p-down /,/^  ask /p')
 if [ "$got_down" = "$want_down" ]; then pass "R3 down repository block: counts, order, ask text"; else fail "R3 down repository block: counts, order, ask text" "$got_down"; fi
 if printf '%s\n' "$out" | grep -qx 'repo p-live lease=live open=1 pending=0 asks=0' \
-    && printf '%s\n' "$out" | grep -qx '  task t-wait status=review-dispatched action=none since=unknown'; then
+    && printf '%s\n' "$out" | grep -qx '  task t-wait status=review-dispatched pane=unknown merge=no waiting=worker since=unknown action=none'; then
     pass "R3 live repository: waiting task counted open, not pending, terminal skipped"
 else fail "R3 live repository: waiting task counted open, not pending, terminal skipped" "$out"; fi
 if printf '%s\n' "$out" | grep -qx 'repo p-stale lease=stale open=0 pending=0 asks=0' \
@@ -125,7 +139,7 @@ for r in d["repos"]:
     rd = root / r["repo_slug"]
     assert r["lease"] == c.owner_lease(rd, now), r["repo_slug"]
     want = c.pending_report(rd, now)["tasks"]
-    got = [t for t in r["tasks"] if t["action"] != "none"]
+    got = [{k: t[k] for k in ("task_id", "status", "action", "since")} for t in r["tasks"] if t["action"] != "none"]
     assert got == want, (got, want)
     assert [a["id"] for a in r["asks"]] == [a["id"] for a in c.live_asks(rd)], r["repo_slug"]
 assert [r["repo_slug"] for r in d["repos"]] == ["p-absent", "p-down", "p-live", "p-stale"]
@@ -137,7 +151,9 @@ check "R5 JSON form parses with the documented keys" $PY - "$CORE" <<'PYEOF'
 import json, subprocess, sys
 out = subprocess.run([sys.executable, sys.argv[1], "fleet-status", "--json"], capture_output=True, text=True, check=True).stdout
 d = json.loads(out)
-assert set(d) == {"root", "repos"}
+assert set(d) == {"root", "poll", "repos"}
+assert d["poll"] == "failed (unavailable)", d["poll"]
+assert set(d["repos"][1]["tasks"][0]) == {"task_id", "status", "pane", "merge", "waiting", "since", "action", "note"}
 assert set(d["repos"][0]) == {"repo_slug", "lease", "open", "pending", "unreadable", "attention", "tasks", "asks"}
 PYEOF
 
@@ -345,6 +361,149 @@ st = {t["task_id"]: t["status"] for t in d["repos"][0]["tasks"]}
 assert st["t-ok"] == "in-progress", st
 assert st["t-forge"].startswith("unknown(") and "\n" not in st["t-forge"], st
 assert all(a["id"].isprintable() and a["task"].isprintable() for a in d["repos"][0]["asks"]), d
+PYEOF
+
+# --- F fleet-status task row: pane, merge, waiting, since, note ---
+rm -rf "$PROOT"; mkdir -p "$PROOT"
+$PY - "$PROOT" "$A40" "$B40" <<'PYEOF'
+import calendar, json, os, sys, time
+root, a40, b40 = sys.argv[1:4]
+now = int(time.time())
+def put(path, obj):
+    os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+    with open(os.path.join(root, path), "w") as fh:
+        fh.write((obj if isinstance(obj, str) else json.dumps(obj)) + "\n")
+def row(agent, ws, pane, phase, stamp):
+    ns = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) * 10**9
+    return {"agent": agent, "workspace_id": ws, "pane_id": pane, "phase": phase, "status": "launched",
+            "launch_id": agent + "-l1", "runtime": "claude", "started_ns": ns}
+for r in ("r1", "r2"):
+    put(r + "/owner.json", {"heartbeat_ts": now})
+put("r1/tasks/tA.json", {"task_id": "tA", "status": "in-progress", "note": "waiting on owner rebase go\nsecond line",
+                         "workers": [row("pA", "wAA", "wAA:p1", "implement", "2026-12-01T10:00:00Z")]})
+put("r1/tasks/tB.json", {"task_id": "tB", "status": "reviewed", "review_head_sha": a40, "ship_parked_head": a40,
+                         "pr_number": 7, "ship_launch_id": "s1",
+                         "workers": [row("sB", "wBB", "wBB:p1", "ship", "2026-12-02T09:00:00Z")]})
+put("r1/artifacts/tB/ship-s1/ship.json", {"launch_id": "s1", "verdict": "APPROVE", "head_sha": a40})
+put("r1/tasks/tC.json", {"task_id": "tC", "status": "review-dispatched",
+                         "workers": [row("rC", "wCC", "wCC:p2", "review", "2026-12-03T08:00:00Z")]})
+put("r1/tasks/tE.json", {"task_id": "tE", "status": "reviewed", "review_head_sha": a40})
+put("r1/tasks/tE.review.json", {"ts": "2026-11-30T10:00:00Z"})
+put("r1/tasks/tH.json", {"task_id": "tH", "status": "reviewed", "review_head_sha": b40,
+                         "workers": [row("rH", "wHH", "wHH:p1", "review", "2026-12-04T07:00:00Z")]})
+put("r1/tasks/tH.review.json", {"ts": "2026-12-02T10:00:00Z"})
+put("r2/tasks/tF.json", {"task_id": "tF", "status": "pr-open-pending-merge", "pr_number": 9})
+put("r2/tasks/tG.json", {"task_id": "tG", "status": "reviewed", "review_head_sha": a40, "ship_parked_head": a40,
+                         "pr_number": 5, "ship_launch_id": "s2"})
+put("r2/artifacts/tG/ship-s2/ship.json", {"launch_id": "s2", "verdict": "APPROVE", "head_sha": b40})
+put("r2/tasks/tD.json", {"task_id": "tD", "status": "in-progress"})
+put("r2/tasks/tI.json", {"task_id": "tI", "status": "in-progress", "note": "x" * 200 + "\u001b[31m",
+                         "workers": [row("pI", "wCC", "wCC:p9", "implement", "2026-12-05T07:00:00Z")]})
+put("r2/tasks/tJ.json", {"task_id": "tJ", "status": "in-progress", "note": "tab\there\rforged task tZ",
+                         "workers": [row("pJ", "wCC", "wCC:p3", "implement", "2026-12-05T08:00:00Z")]})
+put("r2/asks.jsonl", {"v": 1, "id": "a1", "event": "ask", "task": "tD", "question": "go?"})
+def agent(name, pane, status):
+    return {"workspace_id": "wCC", "name": name, "pane_id": pane, "agent_status": status}
+with open(os.path.join(root, "..", "agents.json"), "w") as fh:
+    json.dump({"id": "1", "result": {"agents": [agent("rC", "wCC:p2", "working"), agent("pJ", "wCC:p3", "bad value\n")]}}, fh)
+with open(os.path.join(root, "..", "ws.json"), "w") as fh:
+    json.dump({"id": "2", "result": {"workspaces": [{"workspace_id": "wBB"}, {"workspace_id": "wCC"}]}}, fh)
+PYEOF
+export F_AGENTS="$HOME/.claude/agents.json" F_WS="$HOME/.claude/ws.json"
+fsf() { HERDR_STUB_AGENTS="$F_AGENTS" HERDR_STUB_WS="$F_WS" $PY "$CORE" fleet-status "$@"; }
+ftext=$(fsf); fjson=$(fsf --json)
+
+check "F1 task line carries pane, merge, waiting, since, action and note in that order" $PY - "$ftext" <<'PYEOF'
+import re, sys
+lines = sys.argv[1].splitlines()
+assert lines[1] == "poll: ok", lines[:2]
+rx = re.compile(r"  task (\S+) status=\S+ pane=(\S+) merge=(ready|no) waiting=(owner|director|worker|none) "
+                r"since=(\S+) action=(\S+)( note=.*)?\Z")
+got = {}
+for line in lines:
+    if line.startswith("  task "):
+        m = rx.fullmatch(line)
+        assert m, line
+        got[m.group(1)] = m
+assert set(got) == {"tA", "tB", "tC", "tD", "tE", "tF", "tG", "tH", "tI", "tJ"}, sorted(got)
+assert got["tA"].group(2) == "absent" and got["tB"].group(2) == "gone", (got["tA"].group(0), got["tB"].group(0))
+assert got["tC"].group(2) == "working" and got["tD"].group(2) == "none", (got["tC"].group(0), got["tD"].group(0))
+assert got["tA"].group(7) == " note=waiting on owner rebase go", got["tA"].group(0)
+PYEOF
+
+: > "$HERDR_STUB_LOG"; fsf >/dev/null
+check "F2 one fleet-status run polls herdr once for agents and once for workspaces" test "$(sort "$HERDR_STUB_LOG" | tr '\n' ',')" = "agent list,workspace list,"
+
+: > "$HERDR_STUB_LOG"; f3=$($PY "$CORE" fleet-status); rc=$?
+check "F3 a failed herdr poll prints poll: failed and pane=unknown and exits 0" $PY - "$rc" "$f3" <<'PYEOF'
+import re, sys
+assert sys.argv[1] == "0"
+lines = sys.argv[2].splitlines()
+assert lines[1] == "poll: failed (unavailable)", lines[:2]
+panes = re.findall(r" pane=(\S+) ", sys.argv[2])
+assert len(panes) == 10 and set(panes) == {"unknown"}, panes
+PYEOF
+
+check "F4 since falls back to the newest worker launch and pending agrees" $PY - "$CORE" "$fjson" <<'PYEOF'
+import json, sys, time
+sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
+import herdr_orch_core as c
+d = json.loads(sys.argv[2])
+tasks = {t["task_id"]: t for r in d["repos"] for t in r["tasks"]}
+root = c.state_root()
+assert tasks["tC"]["since"] == "2026-12-03T08:00:00Z", tasks["tC"]
+assert tasks["tE"]["since"] == "2026-11-30T10:00:00Z", tasks["tE"]
+assert tasks["tH"]["since"] == "2026-12-04T07:00:00Z", tasks["tH"]
+assert tasks["tD"]["since"] is None, tasks["tD"]
+pend = {t["task_id"]: t["since"] for t in c.pending_report(root / "r1", time.time())["tasks"]}
+assert pend["tH"] == tasks["tH"]["since"] and pend["tE"] == tasks["tE"]["since"], pend
+PYEOF
+
+check "F5 merge=ready exactly when task_state_token reads merge?, pr-open-pending-merge included" $PY - "$CORE" "$fjson" <<'PYEOF'
+import json, sys
+sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
+import herdr_orch_core as c
+d = json.loads(sys.argv[2])
+root = c.state_root()
+seen = set()
+for r in d["repos"]:
+    rd = root / r["repo_slug"]
+    for t in r["tasks"]:
+        rec = json.loads((rd / "tasks" / (t["task_id"] + ".json")).read_text())
+        want = "ready" if c.task_state_token(rec, c.task_ship_handoff(rd, t["task_id"], rec)) == "merge?" else "no"
+        assert t["merge"] == want, (t["task_id"], t["merge"], want)
+        seen.add((t["task_id"], want))
+assert {("tB", "ready"), ("tF", "ready"), ("tG", "no"), ("tE", "no")} <= seen, seen
+PYEOF
+
+check "F6 waiting follows ask, action kind, owner-wait token, then status" $PY - "$fjson" <<'PYEOF'
+import json, sys
+d = json.loads(sys.argv[1])
+t = {x["task_id"]: x for r in d["repos"] for x in r["tasks"]}
+assert t["tD"]["waiting"] == "owner" and t["tD"]["action"] == "none", t["tD"]
+assert t["tB"]["waiting"] == "owner" and t["tB"]["action"] == "none" and t["tB"]["merge"] == "ready", t["tB"]
+assert t["tE"]["waiting"] == "director" and t["tE"]["action"] == "ship", t["tE"]
+assert t["tC"]["waiting"] == "worker" and t["tC"]["action"] == "none", t["tC"]
+PYEOF
+
+check "F7 note prints its first line cleaned and cut, last on the line; JSON keeps the record value" $PY - "$ftext" "$fjson" <<'PYEOF'
+import json, sys
+lines = {l.split()[1]: l for l in sys.argv[1].splitlines() if l.startswith("  task ")}
+assert lines["tA"].endswith(" action=none note=waiting on owner rebase go"), lines["tA"]
+assert " note=" not in lines["tD"], lines["tD"]
+assert lines["tI"].endswith(" note=" + "x" * 120), lines["tI"]
+assert "\r" not in lines["tJ"] and "\t" not in lines["tJ"] and lines["tJ"].count(" note=") == 1, lines["tJ"]
+assert not any(ord(c) < 32 for c in sys.argv[1].replace("\n", "")), "control character in text"
+d = json.loads(sys.argv[2])
+t = {x["task_id"]: x for r in d["repos"] for x in r["tasks"]}
+assert t["tA"]["note"] == "waiting on owner rebase go\nsecond line", t["tA"]
+assert t["tD"]["note"] is None, t["tD"]
+PYEOF
+
+check "F8 an unsafe herdr agent_status prints pane=unknown" $PY - "$ftext" <<'PYEOF'
+import sys
+line = next(l for l in sys.argv[1].splitlines() if l.startswith("  task tJ "))
+assert " pane=unknown " in line, line
 PYEOF
 
 # --- R1-R3 widened guard (G) ---
