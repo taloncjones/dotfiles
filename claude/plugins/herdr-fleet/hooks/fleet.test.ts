@@ -1139,7 +1139,7 @@ const reviewed = (id: string, n: number, over: object = {}) => ({
   }),
   ...shipFile(id, 'S1', { launch_id: 'S1', verdict: 'APPROVE', head_sha: HEAD }),
 })
-const ICONS = ['\u{1F514}', '\u{1F9ED}', '\u{1F440}', '\u{1F916}']
+const ICONS = ['\u{1F514}', '\u{1F4CB}', '\u{1F9ED}', '\u{1F440}', '\u{1F916}']
 const headers = async (ui: any) =>
   (await lines(ui)).filter(t => /^[A-Z][A-Za-z ]+ \(\d+\)$/.test(t.slice(3)) && ICONS.includes(t.slice(0, 2)))
     .map(t => t.slice(3))
@@ -1570,7 +1570,7 @@ test('an unreadable queue still lists queued owner asks', async ($, on) => {
 const blocked = (id: string, title: string) =>
   task('a', id, { status: 'blocked', title, updated: iso(3000) })
 
-test('open requests join the Your call band and its count', async ($, on) => {
+test('open requests draw their own Your requests band below Your call', async ($, on) => {
   const w = newWorld({ ...owner('a'), ...blocked('ya', 'Blocked thing') })
   w.panel = panelOut({
     requests: [
@@ -1583,21 +1583,36 @@ test('open requests join the Your call band and its count', async ($, on) => {
   await bootAt($, clock)
   const ui = await pane($)
   const all = await lines(ui)
-  expect(await headers(ui)).toEqual(['Your call (3)'])
-  const band = all.slice(all.findIndex(t => t.includes('Your call (3)')))
-  expect(band[1]).toContain('Blocked thing')
-  expect(band[2].trimEnd()).toBe('? ya: Pick a database')
-  expect(band[3].trimEnd()).toBe('? repo: Approve budget')
-  expect((await ui.findAll({ type: 'Text' })).find((t: any) => t.text.startsWith('? ya')).props.color).toBe('yellow')
+  expect(await headers(ui)).toEqual(['Your call (1)', 'Your requests (2)'])
+  const call = all.slice(all.findIndex(t => t.includes('Your call (1)')))
+  expect(call[1]).toContain('Blocked thing')
+  const band = all.slice(all.findIndex(t => t.includes('Your requests (2)')))
+  expect(band[1].trimEnd()).toBe('? ya: Pick a database')
+  expect(band[2].trimEnd()).toBe('? repo: Approve budget')
+  const texts = await ui.findAll({ type: 'Text' })
+  expect(texts.find((t: any) => t.text.startsWith('? ya')).props.color).toBeUndefined()
+  expect(texts.find((t: any) => t.text.includes('Blocked thing')).props.color).toBe('yellow')
   expect(w.panelRuns[0].slice(2)).toEqual(['memory', 'panel', '--repo-slug', 'a'])
 })
 
-test('a request with no task row still draws the Your call band', async ($, on) => {
+test('a request with no owner task draws Your requests and no Your call band', async ($, on) => {
   const w = newWorld({ ...owner('a'), ...task('a', 'aw', { title: 'Doing work', workers: [worker({ started_ns: ns(30) })] }) })
   w.panel = panelOut({ requests: [{ id: 'r1', task: null, text: 'Approve budget', ts: 'x' }] })
   const clock = stub(on, w)
   await bootAt($, clock)
-  expect(await headers(await pane($))).toEqual(['Your call (1)', 'Agents working (1)'])
+  expect(await headers(await pane($))).toEqual(['Your requests (1)', 'Agents working (1)'])
+})
+
+test('requests alone draw only the Your requests band', async ($, on) => {
+  const w = newWorld({ ...owner('a') })
+  w.panel = panelOut({ requests: [{ id: 'r1', task: null, text: 'Approve budget', ts: 'x' }] })
+  const clock = stub(on, w)
+  await bootAt($, clock)
+  const ui = await pane($)
+  const all = await lines(ui)
+  expect(await headers(ui)).toEqual(['Your requests (1)'])
+  expect(all.some(t => t.trimEnd() === '? repo: Approve budget')).toBe(true)
+  expect(all.some(t => t === 'no tasks')).toBe(false)
 })
 
 test('task rows show the newest link kind as a safe https link', async ($, on) => {
@@ -1665,12 +1680,12 @@ test('malformed panel entries drop and a failed run keeps the previous panel', a
   const clock = stub(on, w)
   await bootAt($, clock)
   const ui = await pane($)
-  expect(await headers(ui)).toEqual(['Your call (2)'])
+  expect(await headers(ui)).toEqual(['Your call (1)', 'Your requests (1)'])
   expect((await lines(ui)).filter(t => t.startsWith('? ')).map(t => t.trimEnd())).toEqual(['? repo: Keep me'])
   for (const bad of [{ exitCode: 1, stdout: '', stderr: 'boom' }, 'reject', { exitCode: 0, stdout: '{', stderr: '' }] as const) {
     w.panel = bad
     await clock.advance(15000)
-    expect(await headers(ui)).toEqual(['Your call (2)'])
+    expect(await headers(ui)).toEqual(['Your call (1)', 'Your requests (1)'])
   }
 })
 
@@ -1872,6 +1887,7 @@ test('each group header carries its status icon', async ($, on) => {
     ...reviewed('wr', 5, { title: 'Waits on human', updated: iso(600) }),
     ...task('a', 'aw', { title: 'Doing work', workers: [worker({ started_ns: ns(30) })] }),
   })
+  w.panel = panelOut({ requests: [{ id: 'r1', task: null, text: 'Approve budget', ts: 'x' }] })
   withPrs(w, [ghPr(5, { reviewDecision: 'REVIEW_REQUIRED' })])
   const clock = stub(on, w)
   await bootAt($, clock)
@@ -1880,6 +1896,7 @@ test('each group header carries its status icon', async ($, on) => {
   const shown = all.filter(t => /\(\d+\)$/.test(t) && !t.startsWith('queue'))
   expect(shown).toEqual([
     '\u{1F514} Your call (1)',
+    '\u{1F4CB} Your requests (1)',
     '\u{1F9ED} Needs director (1)',
     '\u{1F440} Waiting on reviewers (1)',
     '\u{1F916} Agents working (1)',

@@ -569,12 +569,19 @@ function groupLines(
   const titleWidth = Math.max(minTitle, baseWidth - (hasStack ? STACK_WIDTH + 1 : 0))
   const lines: Line[] = []
   const groups = grouped.groups.slice()
-  if (links.requests.length && !groups.some(g => g.group === 'Your call')) {
-    groups.unshift({ group: 'Your call', items: [] })
+  const askWidth = Math.max(12, width - 2)
+  const pushRequests = () => {
+    if (!links.requests.length) return
+    lines.push(say(`${GROUP_ICONS['Your requests']} Your requests (${links.requests.length})`))
+    for (const req of links.requests) {
+      lines.push({
+        cells: row([[fitTitle(plain(`? ${req.task ?? 'repo'}: ${req.text}`), askWidth), askWidth]]),
+      })
+    }
   }
+  if (!groups.some(g => g.group === 'Your call')) pushRequests()
   for (const { group, items } of groups) {
-    const asked = group === 'Your call' ? links.requests : []
-    lines.push(say(`${GROUP_ICONS[group]} ${group} (${items.length + asked.length})`))
+    lines.push(say(`${GROUP_ICONS[group]} ${group} (${items.length})`))
     for (const { row: r, waits, since, isLate } of items) {
       const keyCols: Col[] = hasKey
         ? [[r.jiraKey ?? '', 10, jiraHref(links.jiraUrl, r.jiraKey)]]
@@ -597,13 +604,7 @@ function groupLines(
         color: isLate ? 'red' : group === 'Your call' ? 'yellow' : undefined,
       })
     }
-    const askWidth = Math.max(12, width - 2)
-    for (const req of asked) {
-      lines.push({
-        cells: row([[fitTitle(plain(`? ${req.task ?? 'repo'}: ${req.text}`), askWidth), askWidth]]),
-        color: 'yellow',
-      })
-    }
+    if (group === 'Your call') pushRequests()
   }
   if (grouped.parked) lines.push(say(`Parked: ${grouped.parked} idle over 3 days`))
   return lines

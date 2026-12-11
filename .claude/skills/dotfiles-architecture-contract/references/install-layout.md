@@ -106,7 +106,9 @@ groups active tasks by who acts next (Your call, Needs director, Waiting on
 reviewers, Agents working, and a Parked count), one line per task with the PR
 number, title, what it waits on and the time since the latest activity; a
 status icon (bell, compass, eyes, robot) leads each group header, and a PR with
-a human change request sits under Your call. The PR tab has one row per open
+a human change request sits under Your call. A Your requests band (clipboard
+icon) lists the open owner requests the director recorded with `note-request`;
+it draws below Your call, or first when no task waits on the owner. The PR tab has one row per open
 PR. A stack cell follows the `#<pr>` cell on the PRs tab, and on task rows
 when the title keeps its minimum width, once any listed PR is stacked. A PR
 whose base (`baseRefName`) is the head branch of exactly one other listed
