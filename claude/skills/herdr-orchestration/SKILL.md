@@ -57,7 +57,7 @@ Dispatch selector, gate policy, review incorporation and cache rules:
 `python3 "$RUNTIME" route --step <step> --runtime <claude|codex>` (the role is
 derived from the step; do not hand-pick a role for a pipeline step).
 
-On-demand references (read each at the point of use named below): `references/kickoff.md`, `references/contract-pinning.md`, `references/phase-advance.md`, `references/codex-ui-specialist.md`, `references/triage.md`, `references/dispatch-adapter.md`, `references/legacy-wrappers.md`, `references/workflow-routing.md`, `references/jira-writeback.md`, `references/task-leads.md`, `references/director-launch.md`, `references/review-dispatch-details.md`, `references/ship-carry-forward.md`, `references/lesson-harvest.md`, `references/posting.md`, `references/rollover.md`, `references/auto-actions.md`; step-to-worker defaults: `references/pipeline-worker-mapping.md`.
+On-demand references (read each at the point of use named below): `references/kickoff.md`, `references/contract-pinning.md`, `references/phase-advance.md`, `references/codex-ui-specialist.md`, `references/triage.md`, `references/dispatch-adapter.md`, `references/legacy-wrappers.md`, `references/workflow-routing.md`, `references/jira-writeback.md`, `references/task-leads.md`, `references/director-launch.md`, `references/review-dispatch-details.md`, `references/ship-carry-forward.md`, `references/lesson-harvest.md`, `references/posting.md`, `references/rollover.md`, `references/auto-actions.md`; step-to-worker defaults: `references/pipeline-worker-mapping.md`. Moved per-action procedure: `references/checkin-actions.md`, `references/reconciliation.md`, `references/review-dispatch.md`, `references/ship-step.md`, `references/director-merge.md`.
 
 ## Runtime boundary
 
@@ -270,22 +270,8 @@ its own subagents, write a resume prompt to a file and run the printed
 `reprompt` line with `--prompt-file` set to it. If the line refuses an
 unresolved prior reprompt, reconcile that first (dispatch-mechanism.md).
 
-`relaunch-dead-worker` means the current plan or implement worker's agent is
-missing from a well-formed herdr agent list, its launch has no done record,
-and its row saw no launch, reprompt or event for 10 minutes; a reprompt cannot
-reach it, so `next` asks the owner. On "relaunch": (1) re-run the check-in; go on only while
-it reports this action for the same launch. (2) Run `herdr pane read` on
-the named pane; a live agent there means herdr's list missed it: report it,
-do not relaunch. (3) Pane at a shell: `render-brief --phase plan` or
-`implement` (a `changes-requested` task renders `--phase repair` with the same
-`--focus-file` and `--findings`), then `launch` into the same pane
-(repair: `--phase implement`; `references/kickoff.md` step 7). (4) Pane gone: `herdr pane split`, launch into the
-pane it prints; never reuse a pane no worker row names. Workspace
-gone: recreate it as kickoff does, or ask the owner to stop. (5) After
-`launch`, read `tasks/<task_id>.done.json`; if it names the dead launch, the
-old worker's `emit-done` landed late and the new row superseded it: report it
-and stop the new worker (best effort).
-On "stop", `write-task` the status the owner names (`failed` or `abandoned`).
+`relaunch-dead-worker`: read `references/checkin-actions.md`
+(relaunch-dead-worker) before acting on the owner's answer.
 
 `exit-idle-worker` means a worker's agent is idle or done and its row is
 settled: plan confirmed, or exit already requested; review verdict
@@ -296,29 +282,10 @@ after every other action.
 
 Run the `settle --launch-id <launch>` line `next` prints for each such row. `busy` or
 `not-settled` means leave it; `occupant-unverified` or `exit-incomplete`
-means report it. After an expired launch token (24 h), `settle` still proves the
-occupant when the row is `launched`, last on its pane, and the pane runs the
-runtime process the launch recorded (same pid and start time); a token naming
-another launch, or a row launched before this check, stays `occupant-unverified`.
-`settle` keeps its root pane (the first row's) and last pane, except in a
-gate-only workspace (every row `ship`): there it closes the workspace
-(`herdr workspace close`, never `--group`) once `workspace get` shows the
-worktree (`workspace-closed`, else `kept-workspace-unverified`). It closes any other pane once every row that
-used it is settled and releases it: a review or ship row on any settled
-reason, a plan, implement or repair row only when it is superseded, failed at
-launch, ship-reported, or its task is terminal. It also keeps a pane open
-(`pane: kept-occupied`) while a non-shell process still has the foreground
-or process-info fails or comes back empty, even once its own agent is gone.
-After `/exit` is confirmed delivered (`agent_prompted`, `agent_prompt_stalled`
-or `timeout`) and the agent is still live, settle reads the pane and sends
-agent-bound keys only when Claude Code's background-work exit menu is
-actually showing. When `/exit` returns `agent_not_running` (the agent left
-the pane during the wait) or `agent_not_found`, settle skips the menu read.
-Either way settle polls `herdr agent get <agent>` and reports `exited` once
-herdr returns `agent_not_found` or reports the agent in another pane; the
-row's agent is never judged by `agent list`. Before closing, settle waits
-for the pane's foreground to return to its shell. Each wait takes about 10
-seconds, or about 20 when herdr is slow.
+means report it.
+
+How `settle` proves the occupant, which panes it closes or keeps, and its
+exit-menu handling: `references/checkin-actions.md` (settle details).
 The director never runs `launch` while a `settle` or `sweep` for the same
 workspace is in flight, and starts neither during a launch: both read the
 pane and row set the other changes. After a `sweep` fails or is killed,
@@ -327,22 +294,8 @@ After `write-task` records `failed`, run one `sweep` for the task workspace
 while its worktree exists; an `abandoned` task has no workspace left to
 sweep, and `merged` sweeps in section 6a.
 
-`stale-review-reset` also fires for a `completed` task pinned at HEAD: a
-review dispatch interrupted after `dispatch-gate` reserved the pin but before
-`review-dispatched` landed (a launch not accepted, or an accepted launch
-whose status write was lost). The remedy is the same
-stale-verdict reset: `write-task` the full record with `review_head_sha:
-null` and the status unchanged. That write retires the latest review
-launch (`retired_review_launch_ids`), and the next check-in reports
-`dispatch-review`; run section 5's `dispatch-gate` again.
-
-**`carry-review`.** A `reviewed` task whose HEAD moved, with an approval that
-still verifies at its pin, reports `carry-review` ahead of
-`stale-review-reset`. Run it without asking, as a long background run; the
-command, exit codes and artifacts are in
-`references/ship-carry-forward.md` (Task review carry). A ship gate CHANGES
-verdict at the pin blocks the carry: `carry-review` exits 4 and the check-in
-reports `stale-review-reset` instead.
+`stale-review-reset` on a `completed` task pinned at HEAD, and `carry-review`:
+read `references/checkin-actions.md` before acting on either.
 
 **`close-idle`.** A `reviewed` task parked at its reviewed head whose workspace holds
 no agent reports `close-idle` (ranked last). Run the printed line: it closes the
@@ -436,57 +389,12 @@ re-arming. The count lives in this context only; a `/clear` resets it.
 the section-5 integrity halt, surfaced to the human at once with no status
 change and no re-dispatch.
 
-`python3 "$CORE" status --repo-slug <slug>` folds the per-workspace event logs into
-per-task status. Reconcile that against a live `herdr agent list` /
-`herdr workspace list` poll for each task's current worker:
+On `changed: yes`, `action=unknown`, `poll: failed` or `confirm-completion`,
+read `references/reconciliation.md` (the live-worker table, completion
+correlation and the contract gate) before any status write.
 
-| Live worker state                 | Action                                                                                                                                     |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `working`                         | report in-progress                                                                                                                         |
-| `blocked`                         | status `blocked`; recommend focusing the workspace                                                                                         |
-| `idle`/`done`                     | run the completion correlation (below); set `completed`/`paused`/`failed` accordingly -- **never** report success from `idle`/`done` alone |
-| `unknown`                         | report unknown; do not advance status                                                                                                      |
-| absent (agent+worktree both gone) | `abandoned`, if never completed                                                                                                            |
+Every `write-task` in sections 4-6 rewrites the FULL record -- always carry `contract_path`, `contract_sha256`, and `merge_check` forward from the prior record on every status transition.
 
-A legacy Claude `run-mech` worker is tracked by its spend ledger, not the agent
-poll: read `references/legacy-wrappers.md` (section 4 blocks).
-
-**Completion is director-confirmed, never inferred from `done`.**
-Correlate these independent facts, all keyed to the same `task_id`/
-`workspace_id`:
-
-1. Resolve live HEAD in the task's worktree: `git rev-parse HEAD`.
-2. Live git ancestry: that HEAD is ahead of the task record's `base_sha`
-   (the director checks this itself -- it is not part of `$CORE`).
-3. `python3 "$CORE" confirm-completion --repo-slug <slug> --task-id <task_id> --workspace <impl_ws> --head-sha <sha>`
-   (exit 0/1) -- correlates `tasks/<task_id>.done.json` (`outcome: completed`,
-   matching `head_sha`/`base_sha`, and `workspace_id` == the dispatched impl
-   workspace) against the task record and the live HEAD passed in. The
-   `--workspace` provenance check rejects a record from a foreign or older
-   worker. Never re-derive this correlation by hand.
-4. Live `herdr agent` state consistent with a finished worker.
-5. **Phase gate:** the correlated `done.json`'s `phase` is `implement` (the
-   final phase). A `phase: plan` record is a plan milestone -- run section 2a
-   phase advancement, never `completed`/review. `confirm-completion` also enforces the implementation phase. Use
-   `confirm-plan` for planning, matching the current attempt.
-6. **Contract gate:** the task worktree is clean (`git status --porcelain`
-   empty), `python3 "$CORE" verify-contract --repo-slug <slug> --task-id
-<task_id> --worktree <path>` exits 0, and `git rev-parse HEAD` afterwards
-   still equals the correlated HEAD (an advance during the run discards the
-   result; re-correlate next check-in). On exit 1 the task stays
-   `in-progress`: surface the failing command output and recommend
-   resuming/re-briefing the implement worker, or Contract re-pin (`references/auto-actions.md`) -- never dispatch review. Exit 2
-   (invalid schema/path or corrupt task record) or 4 (hash mismatch) is an
-   integrity halt: surface it and stop advancing this task; never dispatch
-   review, never re-pin to clear it. Exits 3 (contract file missing) and 5
-   (no pin fields): read `references/review-dispatch-details.md` ("Verify-contract
-   exits"). This gate augments facts 1-5; it
-   never replaces them. Every `write-task` in sections 4-6 rewrites the FULL
-   record -- always carry `contract_path`, `contract_sha256`, and
-   `merge_check` forward from the prior record on every status transition.
-
-An unmatched, stale, or missing `done.json`, a HEAD that disagrees, or a
-`confirm-completion` exit 1, is never completion.
 
 ### Lesson harvest
 
@@ -506,44 +414,9 @@ Report per-task status, workspace, latest note, and recommended next action.
 
 ## 5. Review dispatch (on confirmed `completed`) -- per revision, at most one
 
-The review runs **in the task's own worktree**, not a separate workspace. git
-allows only one worktree per branch, so a second workspace on the branch is
-impossible (`herdr worktree open` just re-attaches to the impl workspace).
-Independence comes from a **fresh review agent** with clean context, distinct
-from the implementation session. It runs the bounded single-seat
-`review-change` skill and never edits its subject.
-
-Write the focus file (intended behavior, what to check, affected callers;
-`references/kickoff.md`), then run one command:
-`python3 "$DISPATCH" dispatch-gate --repo-slug <slug> --repo-path <repo> --runtime <claude|codex> --session <id> --fence <fence> --task-id <task_id> --phase review --focus-file <file>`.
-It refuses (exit 2) unless `should-dispatch-review` passes at live HEAD and
-the worktree is clean and ahead of base. It then runs the adapter's `sweep`
-for this workspace, which exits stale reviewers, ship workers whose handoff
-is recorded, and superseded implement and repair workers (exit 3 while a
-reviewer stays live; never `herdr workspace close`). It renders the reviewer
-brief, splits a fresh pane off the implement pane, resolves
-`route --step implementation-review` and launches it read-only, and only then writes
-`review-dispatched`, `review_head_sha` and the index role `review`, so a
-failed launch leaves nothing to reset. Exit 3 names the step left
-(`references/dispatch-adapter.md`). Never rebuild these steps by hand.
-
-Helper sessions a reviewer spawns, and which of them may emit: read
-`references/review-dispatch-details.md` before trusting any review-pane state.
-
-**Dev tiers.** `.claude/herdr-dev-flow.json` lists the full-tier paths; a repo
-without it is all full tier. When the check-in reports `accept-light` instead
-of `dispatch-review`, run the `python3 "$DISPATCH" accept-light` line `next`
-prints: it records `reviewed` with `light_accept` and no task review (exit 3
-`promoted`: a task review is due). A repair re-enters the choice at its next
-completion. Details: `references/review-dispatch-details.md` ("Light dev tier").
-
-1. Do not resume the implementer while review is pending. A `worktree open`
-   here: `references/review-dispatch-details.md`.
-2. A `--provisional` route stays unknown evidence: block any result whose
-   `ready` field remains false. The sized review deadline formula:
-   `references/review-dispatch-details.md`.
-3. Run the verb's `follow_up` lines: the deadline timer below and, for a
-   Jira task, step 4.
+Read `references/review-dispatch.md` before a `dispatch-review`, `accept-light`,
+`confirm-review` or `changes-requested` action and before reading a reviewer's
+completion record. Its step 3 deadline timer stays here:
 
    **Deadline timer.** Right after the dispatch, and at every preflight,
    run `python3 "$CORE" review-deadlines --repo-slug <slug>`. For each
@@ -555,291 +428,18 @@ completion. Details: `references/review-dispatch-details.md` ("Light dev tier").
    counts to the deadline and an `overdue` line's to the hard bound; re-arm
    after each firing while the state is `running` or `overdue`.
 
-4. **Jira writeback** (kind == `"jira"` only): on successful dispatch,
-   transition the ticket to In Review -- see section 10.
-5. Prompt the review agent to run **`review-change`** over the pinned base,
-   current diff, intended behavior, and affected callers. Brief it with the
-   Reviewer brief variant (`references/brief-template.md`); the findings path
-   and `emit-review` rules are in `references/review-dispatch-details.md`.
-
-6. At every coordinator check-in while `review-dispatched`, enforce the bound
-   before reading a verdict. Follow `references/review-dispatch-details.md`
-   (Review deadline bound); a `running` deadline needs nothing.
-
-   `write-task` also retires on its own: whenever a write changes a
-   non-null `review_head_sha` (a stale-verdict reset, an orphaned-pin reset,
-   or a re-pin), it appends the prior record's latest review launch to
-   `retired_review_launch_ids`. The list is append-only; carry it forward or
-   omit it, never shorten it. `write-task` does not refuse a pin change
-   while a review is live: it cannot see liveness, every reset above needs
-   the change, and the change itself retires the old launch.
-
-   Otherwise read the reviewer's completion record.
-
-   Then resolve its `findings_ref`, READ the file, and compare its SHA-256
-   with the record's `findings_sha256` (the same rule `confirm-review` applies
-   to every native record). A missing, empty, relative, out-of-root,
-   symlinked, unreadable, or digest-mismatched findings file is an integrity
-   halt, not a verdict: surface the record path, the findings path, and the
-   failing reason; do not set `reviewed`, do not set `changes-requested`, do
-   not re-dispatch; leave the task in `review-dispatched` for the human.
-   Recovery is a human decision: reset per the stale-verdict rule (status
-   `completed`, `review_head_sha` null) so a fresh review dispatches at the
-   same head, or restore the file byte-for-byte from the reviewer's pane if
-   it still exists. The verdict is honoured only after the file has been read
-   and its blocking list reconciled with `blocking_count`. Read the findings
-   header (its first three lines) and the `## Lessons` section; read the body
-   only for changes-requested.
-   Once the digest matches, run the Lesson harvest (section 4) on the
-   findings file before the verdict or stale-reset `write-task`; on an
-   integrity halt, skip the Lesson harvest.
-
-   First confirm it covers the
-   dispatched revision: the reviewer's `reviewed_head_sha` must
-   equal both the dispatched `review_head_sha` and current HEAD. If any
-   disagree (the branch advanced, or the reviewer logged the wrong SHA), the
-   verdict is stale -- do **not** record it; apply the section-4 stale-verdict
-   rule (reset to `completed`/`in-progress` and clear `review_head_sha`) so a
-   fresh review dispatches. Only when all three SHAs agree:
-   - `changes-requested` or blocking findings -> `status: changes-requested`,
-     event `changes-requested`, and surface the findings or incomplete evidence
-     for deliberate development repair (`references/auto-actions.md`); render the repair brief (section 2
-     step 7) with `--phase repair --findings <the review record's findings_ref
-     or the ship handoff's report_path>`. Run a scoped `review-change` only when
-     the repair needs fresh evidence; structural repairs return to design. An
-     exhausted final `co-review --fix` budget never resets or re-enters its gate
-     here. Record the stop in the task/handoff and return control to the user.
-     Diagnosis, a new head, a resumed session or this development branch of the
-     workflow cannot renew the allowance; require new explicit user direction
-     after the stop before another cycle.
-   - only `approved` with no blocking findings and complete evidence ->
-     `status: reviewed`, event `reviewed`. Advisories remain visible and do not
-     create an automatic fix queue.
-
-On `action=confirm-review`, the `python3 "$DISPATCH" accept-review` line
-`next` prints runs this approved branch, the Lesson harvest and both
-settles; exit 2 is a refusal, exit 3 a step or settle to re-run.
-
-When a Claude review record arrives and `checkin` shows the task `dirty=yes`,
-tell the human before any phase advance; acceptance itself is unchanged
-(`reviewed_head_sha`, stale-verdict rule).
 
 ## 6. Surface task-local readiness -- only on `reviewed`
 
-A task with `light_accept` is ready when `status: reviewed` AND `python3 "$CORE" confirm-light --repo-slug <slug> --task-id <task_id> --head-sha <sha>` exits 0. Otherwise:
-
-A task has a completed task-local review only when `status: reviewed` AND
-`python3 "$CORE" confirm-review --repo-slug <slug> --task-id <task_id> --workspace <review_ws> --head-sha <sha>`
-exits 0 (`<sha>` is live HEAD via `git rev-parse HEAD`). That verb reads
-`tasks/<task_id>.review.json` and passes only when ALL hold: `outcome ==
-"approved"`; `blocking_count` is 0;
-for a native record, `findings_ref` resolves to a readable, non-blank
-regular file under the state root whose SHA-256 equals `findings_sha256`;
-the record's `workspace_id` equals the
-dispatched review workspace (provenance); and the task record's dispatched
-`review_head_sha`, the review record's `reviewed_head_sha`, and live HEAD all
-equal `<sha>`. So an approved-with-blocking verdict, a foreign worker's record,
-or a branch advance after dispatch (even one where the reviewer logged the new
-live SHA) never clears the task-local gate. Rely on the verb, never re-derive
-the check by hand.
-
-This outcome is task readiness only. It is not PR approval, does not authorize
-publication or merge, and does not replace the final co-review for a finished
-PR. Product verification remains scoped to the task's requirements; it does not
-create an automatic advisory-fix or full-review loop.
-
-Surface: "`<task_id>` review-change clean @ `<sha>`. Task-local review is
-complete; final co-review is still required before PR merge." `changes-requested`
-is not task-local readiness.
-
-**Ship step.** Every check-in line with `action=ship` (section 4) runs this
-step for that task, so a wake-driven check-in reaches the merge without a
-human prompt. The action stops once the director parks the task: it writes
-`ship_parked_head: <review_head_sha>` (every other field carried) whenever
-it asks the owner, surfaces a stop, or waits on the owner. A new reviewed
-head un-parks it.
-
-Run `python3 "$CORE" merge-authority --repo-slug <slug> --repo-path <task worktree>`:
-`director` means a personal repository, `human` (or a failed call) a work
-repository. Resolve `ship` from `config.json` (`references/state-layout.md`).
-When `ship` or its `merge` is absent, `merge` is `"auto"` if `account-scope`
-reports `personal_repository` true, else `"human"`. `merge: "auto"` takes
-effect only where `merge-authority` prints `director`; everywhere else the
-director asks once before merging. Take `<owner/repo>` from
-`git -C <worktree> remote get-url origin`; `gh` takes no `-C`, so pass
-`--repo <owner/repo>`. When `ship.push` or `ship.pr` is false, report the
-branch as reviewed, park the task, and run none of the steps below.
-Otherwise, after `confirm-review` passes (`confirm-light` for a task with
-`light_accept`):
-
-1. Push: `git -C <worktree> push -u origin <branch>:<branch>` (explicit
-   refspec, never a bare push).
-2. When `pr_number` is already on the task record (or
-   `gh pr list --repo <owner/repo> --head <branch>` returns one), skip create
-   and keep that number. Otherwise write the PR body with Write to
-   `<account_payload>/herdr-orch/<slug>/artifacts/<task_id>/pr-body.md`
-   (outside every git work tree), following the `/pr` conventions
-   (description, test plan, Jira link), then open a non-draft PR:
-   `gh pr create --repo <owner/repo> --base <default> --head <branch> --title <plain-language outcome> --body-file <file>`
-   (`<default>` is `default_base` without `origin/`). Write the full task
-   record with `write-task`, adding `pr_number`.
-3. Gate: ship dispatch below. A ship worker runs `co-review` and hands back
-   `ship.json`.
-4. Merge: section 6a, in both kinds of repository.
-
-The director runs every `gh` read and non-post write itself (`pr view`,
-`pr checks`, `pr ready`, `pr create`, `workflow run`, `run watch`,
-`run view`, `run download`). It never hands a `gh` command to the owner.
-When the gh shim, a hook, or the permission classifier refuses one, it says
-which one refused and what it tried, once, and continues with everything
-else.
-
-On a `reviewed` task with a `stale` APPROVE handoff, read
-`references/ship-carry-forward.md` before any ship dispatch decision.
-
-**Ship dispatch.** Decide from one `merge-ready` run (section 6a step 1
-shows the call; before a PR exists, pass `{}` in both the `--pr-json` and
-`--repo-json` files); its `handoff_state` is `none`, `stale` (the handoff's head
-is not the live head) or `current`. The ship agent's herdr name is the
-`agent` field of the `workers[]` row whose `launch_id` equals
-`ship_launch_id` (32 characters, `ship_agent_name` in `herdr_dispatch.py`;
-the launch id itself is longer and does not resolve). It is live only when
-`herdr agent get <that agent>` finds it in state `working`; `idle`, `done`
-or not found (including a launch that never started) is not live, because
-agents stay present after their work ends. A ship agent waiting on its own
-background shell reads `working` through the dotfiles herdr rule, so it stays
-live. Before any dispatch, and
-whenever `handoff_state` is not `none`, close a pinned ship agent that is
-present but not live, as for review panes: send `esc`, then `/exit` to
-that agent name, then close that exact pane if it
-remains. Dispatch a fresh ship launch, in
-either kind of repository, only when the pinned agent is not live and (a)
-`handoff_state` is `none`, (b) `handoff_state` is `stale`, or (c)
-`handoff_state` is `current`, the handoff report has `class` `delta` or `small`, and
-its verdict is not `APPROVE` (rule (c) passes `--tier full`);
-every such relaunch brief carries `herdr-ship-brief: tier=full`: `dispatch-gate`
-forces it for a stopped run and whenever the handoff of the row `ship_launch_id`
-pins, on this head or an earlier one, has a verdict other than `APPROVE`, whatever `--tier` says. Never on a `current` non-APPROVE handoff
-(section 6a step 0 owns it), except rule (c). Dispatch with
-`python3 "$DISPATCH" dispatch-gate ... --phase ship --focus-file <file> [--tier full|delta --prior-handoff <ship.json>] [--owner-override <decision-id>] [--infra-rerun|--owner-approved]`
-(`references/auto-actions.md`). Read `references/ship-carry-forward.md` (section "Ship dispatch details") for the tier briefs and relaunch limits before dispatching.
-`--owner-override <decision-id>` rules: `references/dispatch-adapter.md`.
-Every ship brief is the text `dispatch-gate` renders from the `brief:ship`
-block of `references/brief-template.md`; never hand-write a ship brief or
-copy one from another task.
-
-The gate's base is the live tip from `git ls-remote` (not the lagging `baseRefOid`; co-review Freeze), and
-`ship.json` `base_sha` copies the expected identity's `base`, so a fresh
-gate gates the current PR base. A head behind that base is gated on its
-merge result and needs no merge. On a `prepare` conflict the ship worker
-records INCOMPLETE and the director's repair flow resolves it; no worker
-merges the base into the branch. A base that moves cleanly after the gate needs no
-re-gate: `merge-ready` re-checks it with `base-check`.
-
-Decide from the pin alone: a ship row the pin does not name has no
-authority and is never adopted. A ship launch is never reprompted;
-further gate work is a fresh launch. Every
-ship brief carries the exact line `herdr-ship-brief: stop-after-gate` and
-its launch directory, and no merge authority. Launch it in a
-`pane split` or gate-only workspace.
-Once `ship.json` is written, section 6a settles the idle ship agent
-(`handoff-recorded`); else close it by hand.
-
-A ship worker's `## Lessons` section in `STATE_ROOT/<slug>/tasks/<task_id>.ship.md`
-is not harvested at check-in; `/post-merge` step 1 reads it.
-
-After `status: reviewed` is written, run
-`python3 "$DISPATCH" settle --repo-slug <slug> --session <id> --fence <fence> --task-id <task> --workspace-id <ws> --cwd <worktree> --launch-id <implement launch>`:
-the implementer exits and the root pane stays. `exit_requested` makes that
-launch final: further work needs a fresh launch, never a reprompt.
-
-A repair launch on a task whose workspace `close-idle` closed runs `reopen` first,
-then `render-brief` and `launch` with the workspace and pane it prints
-(`references/idle-workspaces.md`); `dispatch-gate` reopens by itself.
+Read `references/ship-step.md` before acting on `action=ship` or surfacing a
+`reviewed` task: readiness checks, the ship step, ship dispatch and the settle
+after `reviewed`.
 
 ## 6a. Director merge (personal repositories)
 
-A personal repository is a checkout whose path or canonical owner is under
-`~/Git/personal`. Where `merge-authority` prints `director`, the user's
-standing authorization (2026-09-22, reaffirmed 2026-09-29) is the merge go
-and the steps below run without asking. In a work repository the director
-asks once with `AskUserQuestion`, with the options `Merge #<n> at <head>
-(Recommended)` and `Hold`. It runs the same steps when the answer is merge.
-That answer covers that head only, and a moved head asks again.
-
-**Recovery first, before the stale-verdict rule, in every repository.** List
-tasks with the section 4 check-in call plus `--all`:
-`python3 "$CORE" checkin --repo-slug <slug> --session <id> --fence <fence> --all`
-(without `--all` it skips `merged`). Only the writes, the sweeps and teardown below are
-director-only; surfacing runs everywhere.
-
-1. A task `reviewed` whose PR is `MERGED` with `headRefOid` equal to
-   `review_head_sha`: here, `write-task` `merged` with `merge_check`
-   `"merged_by": "observed"`, run the adapter's `sweep` for the task
-   workspace, and run teardown (step 7). In a `human`
-   repository only surface it. A PR merged at another head is surfaced,
-   not recorded.
-2. A task `merged` whose worktree still appears in `git worktree list` and
-   whose record has no `teardown_blocked`: run the adapter's `sweep` for the task
-   workspace, then rerun teardown.
-
-**Merge, for a task `reviewed` whose `merge-ready` run reports
-`handoff_state: "current"`.** "Surface" means: report it in every
-check-in report while it holds, with no mutating retry.
-
-**Settle the gate** (CHANGES: after step 0's write; INCOMPLETE: after step 0):
-`settle --workspace-id <ship_ws> --launch-id <ship_launch_id>`, flags as
-section 4; `<ship_ws>` is the ship row's `workspace_id`; report non-`settled`.
-
-0. A handoff whose report `class` is `delta` or `small` is not handled here:
-   section 6 rule (c) dispatches a full gate. Current handoff verdict
-   `CHANGES`: `write-task` `changes-requested` (carrying every field; name the gate
-   report in the note) and follow the changes-requested repair path; the repair moves HEAD and the handoff
-   turns `stale`. A `CHANGES` repair needs no ask; an infrastructure-lost `INCOMPLETE`
-   re-runs without asking; any other `INCOMPLETE`: surface it; a human
-   re-gate request writes `ship_launch_id: null`. Rules: `references/auto-actions.md`.
-1. `APPROVE`: write `gh pr view <n> --json number,state,isDraft,mergeable,headRefOid,baseRefName,baseRefOid,statusCheckRollup`
-   and `gh repo view --json nameWithOwner,defaultBranchRef` to the
-   scratchpad, then
-   `python3 "$CORE" merge-ready --repo-slug <slug> --repo-path <task worktree> --task-id <id> --pr-json <pr.json> --repo-json <repo.json>`.
-   Exit 0 is the only ready. On exit 1 leave the task `reviewed` and act on
-   the reason codes: `base-unreadable`, `ci` pending and `not-mergeable`
-   with `mergeable=UNKNOWN` wait for the next check-in; `base-conflict` and
-   every other code is surfaced. Any other exit or unparsable
-   output is not ready.
-2. Audit comment, exactly as ship step 5 with the handoff's `report_path`
-   and `expected_path`: dedupe on `co-review-audit head=<head>`; a failure
-   is reported, not a stop.
-2a. `settle --workspace-id <ship_ws> --launch-id <ship_launch_id>`.
-3. `gh pr merge <n> --squash --match-head-commit <head_sha>`. On a refusal,
-   `write-task` the record with
-   `merge_check: {"base_main_sha": <merge-ready base_sha>, "branch_head_sha": <head_sha>, "result": "fail", "reason": "<gh error text>", "ts": "..."}`
-   and surface it. `merge-ready` reports `merge-refused` while that entry
-   matches the live head and base, so the merge is not resent; a human
-   clears it by writing `merge_check: null`, and a head or base move makes
-   it stale.
-4. `gh pr view <n> --json state,mergeCommit`; continue only on `MERGED`.
-5. `write-task` the full record (carry `contract_path`, `contract_sha256`,
-   `ship_launch_id`) with `status: merged` and
-   `merge_check: {"base_main_sha": <merge-ready base_sha>, "branch_head_sha": <head_sha>, "result": "pass", "ts": "...", "gate_report": <report_path>, "merge_commit_sha": <mergeCommit oid>, "merged_by": "director"}`.
-6. Run the adapter's `sweep` for the task workspace, then close the task's
-   todo (todos skill). The sweep keeps the root pane and any pane a live
-   process holds.
-7. Teardown. First sync the main checkout, even if teardown later stops:
-   `python3 "$CORE" sync-main --repo-slug <slug> --repo-path <repo path> --branch <defaultBranchRef name>`.
-   Report a `reason` other than `synced` or `up-to-date`. On `update_ai: true`,
-   tell the owner to run `update --ai` for `update_ai_paths`; never run it.
-   Then run `/post-merge` for the PR in its director mode. Before it
-   deletes anything, `git -C <worktree> rev-parse HEAD` must equal the
-   merged PR's `headRefOid` (or be an ancestor of `origin/<default>`); a
-   later, unpublished commit stops it with `teardown_blocked: "head-moved"`
-   and the branch is kept. A dirty worktree stops it the same way:
-   `write-task` `teardown_blocked: "<reason>"` (carrying every field) and
-   surface it; a human finishes `/post-merge`. Lessons distillation stays a
-   human step. Director-mode teardown ends with `archive-task` for the
-   task; for a merged task it closes the task's emptied herdr workspace
-   itself before archiving, so no hand close is needed. A refusal is reported as `archive deferred` and the task stays in
-   place for the backfill.
+Read `references/director-merge.md` before any merge and, in every repository,
+before applying the stale-verdict rule: merge authority, the recovery pass, the
+gate settle and merge steps 0-7.
 
 ## 7. Worker-created panes (self-managed)
 

@@ -3209,12 +3209,12 @@ grep -q 'escalation deferred' "$R/legacy-wrappers.md" "$R/triage.md"
 grep -q '_think' "$R/legacy-wrappers.md"
 grep -q 'Workflow' "$S" && grep -q 'in-turn helper work' "$R/workflow-routing.md"
 grep -q 'Precedence with the user' "$R/workflow-routing.md"
-grep -q 'route --step implementation-review' "$S"
-grep -q -- '--provisional' "$S"
-grep -q 'review-change' "$S"
+grep -q 'route --step implementation-review' "$R/review-dispatch.md"
+grep -q -- '--provisional' "$R/review-dispatch.md"
+grep -q 'review-change' "$R/review-dispatch.md"
 grep -q 'task-local readiness' "$S"
 grep -q 'sized review deadline' "$R/review-dispatch-details.md"
-! grep -q '600_000_000_000' "$S" "$R/review-dispatch-details.md"
+! grep -q '600_000_000_000' "$S" "$R/checkin-actions.md" "$R/reconciliation.md" "$R/review-dispatch.md" "$R/ship-step.md" "$R/director-merge.md" "$R/review-dispatch-details.md"
 grep -q 'outcome: changes-requested' "$S"
 grep -q 'outcome: approved' "$S"
 grep -q 'Workflow opt-in: granted by the user' "$R/brief-template.md"
@@ -3668,29 +3668,29 @@ PY
 
 check "docs pin director merge authority: 6a procedure, ship dispatch, launch table, safety" <<'SH'
 S="claude/skills/herdr-orchestration/SKILL.md"; R="claude/skills/herdr-orchestration/references"
-if grep -q 'The director never merges, pushes, or opens a PR' "$S" "$R/director-launch.md"; then exit 1; fi
-if grep -Fq 'machine-local `Bash(gh pr merge:*)`' "$S" "$R/director-launch.md"; then exit 1; fi
+if grep -q 'The director never merges, pushes, or opens a PR' "$S" "$R/checkin-actions.md" "$R/reconciliation.md" "$R/review-dispatch.md" "$R/ship-step.md" "$R/director-merge.md" "$R/director-launch.md"; then exit 1; fi
+if grep -Fq 'machine-local `Bash(gh pr merge:*)`' "$S" "$R/checkin-actions.md" "$R/reconciliation.md" "$R/review-dispatch.md" "$R/ship-step.md" "$R/director-merge.md" "$R/director-launch.md"; then exit 1; fi
 grep -q '^## 6a\. Director merge (personal repositories)' "$S"
-grep -Fq 'merge-authority --repo-slug' "$S"
-grep -Fq 'merge-ready --repo-slug' "$S"
-grep -Fq -- '--match-head-commit' "$S"
-grep -Fq 'co-review-audit head=' "$S"
-grep -Fq '"merged_by": "director"' "$S"
-grep -Fq '"merged_by": "observed"' "$S"
-grep -Fq '"merge_commit_sha"' "$S"
+grep -Fq 'merge-authority --repo-slug' "$R/ship-step.md"
+grep -Fq 'merge-ready --repo-slug' "$R/director-merge.md"
+grep -Fq -- '--match-head-commit' "$R/director-merge.md"
+grep -Fq 'co-review-audit head=' "$R/director-merge.md"
+grep -Fq '"merged_by": "director"' "$R/director-merge.md"
+grep -Fq '"merged_by": "observed"' "$R/director-merge.md"
+grep -Fq '"merge_commit_sha"' "$R/director-merge.md"
 grep -Fq 'before the stale-verdict rule' "$S"
 grep -Fq -- '--fence <fence> --all' "$S"
-grep -Fq 'git worktree list' "$S"
-grep -Fq 'teardown_blocked' "$S"
+grep -Fq 'git worktree list' "$R/director-merge.md"
+grep -Fq 'teardown_blocked' "$R/director-merge.md"
 grep -Fq 'ship_launch_id' "$S"
-grep -Fq 'herdr-ship-brief: stop-after-gate' "$S"
-grep -Fq 'herdr agent get' "$S"
-grep -Fq 'state `working`' "$S"
-grep -Fq 'handoff_state' "$S"
-grep -Fq '"result": "fail"' "$S"
-grep -Fq 'ship_launch_id: null' "$S"
-grep -Fq 'merge-refused' "$S"
-grep -Fq 'base-conflict' "$S"
+grep -Fq 'herdr-ship-brief: stop-after-gate' "$R/ship-step.md"
+grep -Fq 'herdr agent get' "$R/checkin-actions.md"
+grep -Fq 'state `working`' "$R/ship-step.md"
+grep -Fq 'handoff_state' "$R/ship-step.md"
+grep -Fq '"result": "fail"' "$R/director-merge.md"
+grep -Fq 'ship_launch_id: null' "$R/director-merge.md"
+grep -Fq 'merge-refused' "$R/director-merge.md"
+grep -Fq 'base-conflict' "$R/director-merge.md"
 grep -Fq 'changes-requested' "$S"
 grep -Fq 'Workers never carry merge authority' "$S"
 grep -Eq '^ *\| Action +\| Covering template rule +\| Prompt in manual mode +\| Auto mode +\| Recovery +\|' "$R/director-launch.md"
@@ -3722,15 +3722,15 @@ SH
 check "docs pin delta dispatch, forced full, and relaunch-is-full" <<'SH'
 S="claude/skills/herdr-orchestration/SKILL.md"; R="claude/skills/herdr-orchestration/references"
 L="claude/skills/herdr-orchestration/references/state-layout.md"
-grep -Fq 'the handoff report has `class` `delta` or `small`' "$S"
-grep -Fq '(section 6a step 0 owns it), except rule (c)' "$S"
-grep -Fq 'every such relaunch brief carries `herdr-ship-brief: tier=full`' "$S"
+grep -Fq 'the handoff report has `class` `delta` or `small`' "$R/ship-step.md"
+grep -Fq '(section 6a step 0 owns it), except rule (c)' "$R/ship-step.md"
+grep -Fq 'every such relaunch brief carries `herdr-ship-brief: tier=full`' "$R/ship-step.md"
 grep -Fq '"$GATE_REPORT" delta-class --repo <worktree>' "$R/ship-carry-forward.md"
 grep -Fq 'herdr-ship-brief: tier=delta' "$R/ship-carry-forward.md"
 grep -Fq 'herdr-ship-prior-handoff:' "$R/ship-carry-forward.md"
 grep -Fq 'herdr-ship-delta-head:' "$R/ship-carry-forward.md"
 grep -Fq 'herdr-ship-delta-caps:' "$R/ship-carry-forward.md"
-grep -Fq 'section 6 rule (c) dispatches a full gate' "$S"
+grep -Fq 'section 6 rule (c) dispatches a full gate' "$R/director-merge.md"
 grep -Fq '"delta": {"max_files": 5, "max_lines": 150}' "$L"
 SH
 
@@ -3746,10 +3746,10 @@ if grep -Eq '^[[:space:]]*LESSON:' "$R/brief-template.md"; then exit 1; fi
 grep -q '^### Lesson harvest$' "$S"
 grep -Fq 'herdr pane read <pane_id> --source recent-unwrapped --lines 200' "$R/lesson-harvest.md"
 grep -Fq 'tasks/<task_id>.lessons.md' "$R/lesson-harvest.md"
-grep -Fq 'skip the Lesson harvest' "$S"
+grep -Fq 'skip the Lesson harvest' "$R/review-dispatch.md"
 grep -Fq 'through every following indented' "$R/lesson-harvest.md"
-if grep -Fq 'to the end of the line' "$S" "$R/lesson-harvest.md"; then exit 1; fi
-grep -Fq 'before the verdict or stale-reset' "$S"
+if grep -Fq 'to the end of the line' "$S" "$R/checkin-actions.md" "$R/reconciliation.md" "$R/review-dispatch.md" "$R/ship-step.md" "$R/director-merge.md" "$R/lesson-harvest.md"; then exit 1; fi
+grep -Fq 'before the verdict or stale-reset' "$R/review-dispatch.md"
 grep -Fq 'see references/state-layout.md,' "$R/lesson-harvest.md"
 grep -Fq 'does not guarantee one physical row' "$R/brief-template.md"
 grep -Fq 'tasks/<task_id>.lessons.md' "$P"
@@ -12627,7 +12627,7 @@ ctx = {"repo_slug": "slug-x", "repo_path": "/r", "runtime": "claude", "personal"
        "session": "S", "fence": 7}
 line = c.next_line(task, facts(task, empty), ctx)
 assert line == ("  next: ask Worker plan-x (plan launch P1, pane w1:p1) is gone with no done "
-                "record: relaunch the plan phase (SKILL.md section 4), or stop?"), line
+                "record: relaunch the plan phase (references/checkin-actions.md), or stop?"), line
 PY
 
 check "docs: section 4 and the event schema document relaunch-dead-worker" <<'PY'
@@ -12635,10 +12635,11 @@ import re
 skill = open("claude/skills/herdr-orchestration/SKILL.md").read()
 schema = open("claude/skills/herdr-orchestration/references/event-schema.md").read()
 sec4 = skill.split("## 4. Status", 1)[1].split("## 5. Review dispatch", 1)[0]
+moved = open("claude/skills/herdr-orchestration/references/checkin-actions.md").read()
 tick = chr(96)
 name = f"{tick}relaunch-dead-worker{tick}"
-assert name in sec4 and name in schema
-para = sec4.split(name, 1)[1].split("\n\n", 1)[0]
+assert name in sec4 and name in schema and name in moved
+para = moved.split(name + " means", 1)[1].split("\n\n", 1)[0]
 for phrase in ("check-in", "pane read", "render-brief", "launch", "split", "done.json", "abandoned"):
     assert phrase in para, phrase
 PY
@@ -15049,14 +15050,14 @@ ctx = {"repo_slug": "slug-x", "repo_path": "/r", "runtime": "claude", "personal"
 facts = {"task_id": "td-a", "action": "changes-requested", "head": "abcdef0123" + "0" * 30,
          "ws": "w1", "idle_launch": None, "idle_ws": None}
 assert c.next_line({}, facts, ctx) == ("  next: ask Review at abcdef0 requested changes: render a repair "
-    "brief (SKILL.md section 5 step 6), or return the task to design?"), c.next_line({}, facts, ctx)
+    "brief (references/review-dispatch.md step 6), or return the task to design?"), c.next_line({}, facts, ctx)
 facts.update(action="paused", head=None)
 assert c.next_line({}, facts, ctx) == "  next: ask Attempt paused at unknown: relaunch, re-brief, or stop?"
 facts["action"] = "dispatch-review"
-assert c.next_line({}, facts, ctx) == ("  next: read SKILL.md section 5: write the focus file, "
+assert c.next_line({}, facts, ctx) == ("  next: read references/review-dispatch.md: write the focus file, "
                                        "then dispatch-gate --phase review"), c.next_line({}, facts, ctx)
 facts["action"] = "ship"
-assert c.next_line({}, facts, ctx) == ("  next: read SKILL.md section 6 ship step: merge-ready, "
+assert c.next_line({}, facts, ctx) == ("  next: read references/ship-step.md (Ship step): merge-ready, "
                                        "then dispatch-gate --phase ship"), c.next_line({}, facts, ctx)
 PY
 
@@ -15328,20 +15329,22 @@ PY
 check "docs: the director settles workers, sweeps before review dispatch, and never overlaps launch" <<'PY'
 import re
 skill = open("claude/skills/herdr-orchestration/SKILL.md").read()
+review = open("claude/skills/herdr-orchestration/references/review-dispatch.md").read()
 sec4 = skill.split("## 4. Status", 1)[1].split("## 5. Review dispatch", 1)[0]
 tick = chr(96)
 assert "settle --launch-id" in sec4, "section 4 names the settle verb"
 assert f"never runs {tick}launch{tick} while a {tick}settle{tick} or {tick}sweep{tick}" in sec4, "serialization rule"
-sec5 = skill.split("## 5. Review dispatch", 1)[1].split("## 6.", 1)[0]
+sec5 = review
 assert " sweep " in sec5 or f"sweep{tick}" in sec5, "section 5 preflight runs sweep"
 PY
 
 check "docs: settle releases superseded repair panes, re-reads after agent_not_running, and terminal tasks are swept" <<'PY'
 import re
-flat = re.sub(r"\s+", " ", open("claude/skills/herdr-orchestration/SKILL.md").read())
-sec4 = flat.split("## 4. Status", 1)[1].split("## 5. Review dispatch", 1)[0]
-sec5 = flat.split("## 5. Review dispatch", 1)[1].split("## 6.", 1)[0]
-sec6a = flat.split("## 6a. Director merge", 1)[1].split("## 7.", 1)[0]
+rdf = lambda n: re.sub(r"\s+", " ", open("claude/skills/herdr-orchestration/references/" + n).read())
+flat = " ".join(re.sub(r"\s+", " ", open("claude/skills/herdr-orchestration/SKILL.md").read()) for _ in (0,)) + " " + " ".join(rdf(n) for n in ("checkin-actions.md", "reconciliation.md", "review-dispatch.md", "ship-step.md", "director-merge.md"))
+sec4 = re.sub(r"\s+", " ", open("claude/skills/herdr-orchestration/SKILL.md").read()).split("## 4. Status", 1)[1].split("## 5. Review dispatch", 1)[0] + " " + rdf("checkin-actions.md")
+sec5 = rdf("review-dispatch.md")
+sec6a = rdf("director-merge.md")
 assert "a pane any plan, implement or repair row used" not in flat, "old never-close sentence removed"
 assert "Close the task's live panes" not in flat, "unguarded pane close removed"
 for phrase in ("its root pane", "superseded, failed at launch", "`agent_not_running`",
@@ -15359,19 +15362,20 @@ PY
 check "docs: the director ship step is config-driven and the old never-push sentence is gone" <<'PY'
 import re
 skill = open("claude/skills/herdr-orchestration/SKILL.md").read()
+ship_ref = open("claude/skills/herdr-orchestration/references/ship-step.md").read()
 layout = open("claude/skills/herdr-orchestration/references/state-layout.md").read()
 director = open("claude/agents/director.md").read()
 assert '"ship"' in layout, "state-layout documents the ship block"
-assert "gh pr create" in skill, "SKILL.md names the PR create line"
-assert "match-head-commit" in skill, "SKILL.md pins the merge to the head"
+assert "gh pr create" in ship_ref, "ship-step.md names the PR create line"
+assert "match-head-commit" in open("claude/skills/herdr-orchestration/references/director-merge.md").read(), "director-merge.md pins the merge to the head"
 assert "match-head-commit" in director, "director.md names the head pin"
-assert "never merges, pushes, or opens a PR" not in skill, "old sentence removed"
+assert "never merges, pushes, or opens a PR" not in skill + ship_ref, "old sentence removed"
 assert len(re.findall(r"herdr-capabilities:", skill)) == 1, "one capability marker"
-ship = skill.split("**Ship step.**", 1)[1].split("Marker posts still need", 1)[0]
+ship = ship_ref.split("**Ship step.**", 1)[1].split("Marker posts still need", 1)[0]
 assert "personal_repository" in ship, "SKILL.md ship step derives merge from personal_repository"
 assert "personal_repository" in layout, "state-layout derives merge from personal_repository"
-assert "back to the human for merge" not in skill, "stale hand-back text removed"
-assert "human merges; `/post-merge`" not in skill, "stale reviewed-row text removed"
+assert "back to the human for merge" not in skill + ship_ref, "stale hand-back text removed"
+assert "human merges; `/post-merge`" not in skill + ship_ref, "stale reviewed-row text removed"
 assert "In the review phase the review agent and director never push or open PRs" in open("claude/skills/herdr-orchestration/references/review-dispatch-details.md").read(), "review-phase scope added"
 assert "human merge gate" not in open("claude/skills/herdr-orchestration/references/dispatch-mechanism.md").read(), "dispatch-mechanism stale text removed"
 assert "pr_number" in ship and "gh pr list" in ship, "ship step is re-entrant"
@@ -15387,10 +15391,42 @@ files = {f for f in os.listdir(d + "/references") if f.endswith(".md")}
 assert named == files, ("named but missing", sorted(named - files), "present but unnamed", sorted(files - named))
 PY
 
-check "docs: SKILL.md stays at or under 69300 bytes" <<'SH'
+check "docs: SKILL.md stays at or under 43000 bytes" <<'SH'
 n=$(wc -c < claude/skills/herdr-orchestration/SKILL.md)
-[ "$n" -le 69300 ]
+[ "$n" -le 43000 ]
 SH
+
+check "docs: every next: read and ask target resolves" <<'PY'
+import importlib.util, re
+d = "claude/skills/herdr-orchestration/"
+spec = importlib.util.spec_from_file_location("herdr_orch_core", "claude/hooks/herdr_orch_core.py")
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+core_src = open("claude/hooks/herdr_orch_core.py", encoding="utf-8").read()
+skill = open(d + "SKILL.md", encoding="utf-8").read()
+texts = [t for kind, t in c.NEXT_ACTIONS.values() if kind in ("read", "ask")]
+texts += re.findall(r'"  next: read ([^"]+)"', core_src)
+assert texts, "no read or ask targets found"
+bad = []
+for text in texts:
+    for m in re.finditer(r"references/([A-Za-z0-9_.-]+\.md)(?: \(([^)]*)\)| step (\d+))?", text):
+        name, label, step = m.groups()
+        try:
+            body = open(d + "references/" + name, encoding="utf-8").read()
+        except OSError:
+            bad.append((text, "missing file " + name))
+            continue
+        if label and not any(h.startswith("## " + label) for h in body.split("\n")):
+            bad.append((text, "no heading starting " + label + " in " + name))
+        if step and not re.search(r"^\s*" + step + r"\. ", body, re.M):
+            bad.append((text, "no step " + step + " in " + name))
+    for m in re.finditer(r"SKILL\.md section (\w+)", text):
+        sec = m.group(1)
+        assert sec not in ("4", "5", "6", "6a"), (text, "names a stubbed section")
+        if not re.search(r"^## " + sec + r"\. ", skill, re.M):
+            bad.append((text, "no section " + sec))
+assert not bad, bad
+PY
 
 check "docs: lost gates re-run without asking, at most 2 per gate per head" <<'PY'
 import os
@@ -15484,7 +15520,7 @@ section = auto[auto.index("## Doc-rule actions"):auto.index("## Asks that stay")
 for text in ("turn summary", "decision note", "before"):
     assert text in section, text
 skill = rd("SKILL.md")
-assert len(skill.encode("utf-8")) <= 69300 and "Contract re-pin" in skill
+assert len(skill.encode("utf-8")) <= 43000 and "Contract re-pin" in rd("references/reconciliation.md")
 PY
 
 check "docs: owner-authority rules accept only owner-source decisions" <<'PY'
@@ -15535,7 +15571,7 @@ import os
 d = "claude/skills/herdr-orchestration/"
 skill = open(d + "SKILL.md", encoding="utf-8").read()
 auto = open(d + "references/auto-actions.md", encoding="utf-8").read()
-flat = " ".join(skill.split())
+flat = " ".join((skill + open(d + "references/reconciliation.md", encoding="utf-8").read()).split())
 assert "or 4 (hash mismatch) is an integrity halt" in flat and "never re-pin to clear it" in flat
 start = auto.index("### Contract re-pin")
 sub = auto[start:auto.index("### Todo split")]
@@ -15927,7 +15963,8 @@ for w in ("A ship gate CHANGES verdict at the review pin blocks the carry",
           "higher-precedence rule"):
     assert w in sec, w
 skill = open(root + "SKILL.md").read()
-para = " ".join(skill.split("**\`carry-review\`.**")[1].split("\n\n")[0].split())
+moved = open(root + "references/checkin-actions.md").read()
+para = " ".join(moved.split("**\`carry-review\`.**")[1].split("\n\n")[0].split())
 for w in ("A ship gate CHANGES verdict at the pin blocks the carry", "exits 4",
           "reports \`stale-review-reset\` instead"):
     assert w in para, w

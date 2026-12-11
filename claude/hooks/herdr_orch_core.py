@@ -4471,18 +4471,20 @@ NEXT_ACTIONS = {
     "exit-idle-worker": ("run", "settle"),
     "close-idle": ("run", "close-idle"),
     "reprompt-stalled": ("run", "reprompt"),
-    "confirm-completion": ("read", "SKILL.md section 4, then section 5"),
-    "dispatch-review": ("read", "SKILL.md section 5: write the focus file, then "
+    "confirm-completion": ("read", "references/reconciliation.md (Completion correlation), then "
+                                   "references/review-dispatch.md"),
+    "dispatch-review": ("read", "references/review-dispatch.md: write the focus file, then "
                                 "dispatch-gate --phase review"),
-    "carry-review": ("read", "SKILL.md section 4 (carry-review)"),
-    "stale-review-reset": ("read", "SKILL.md section 4 (stale-review-reset)"),
+    "carry-review": ("read", "references/checkin-actions.md (carry-review)"),
+    "stale-review-reset": ("read", "references/checkin-actions.md (stale-review-reset)"),
     "unblocked": ("read", "SKILL.md section 9 (blocked -> in-progress)"),
-    "mech-ledger": ("read", "SKILL.md section 4 (run-mech worker)"),
-    "ship": ("read", "SKILL.md section 6 ship step: merge-ready, then "
+    "mech-ledger": ("read", "references/legacy-wrappers.md (Legacy run-mech status, "
+                                   "fallback, relaunch and spend)"),
+    "ship": ("read", "references/ship-step.md (Ship step): merge-ready, then "
                      "dispatch-gate --phase ship"),
-    "unknown": ("read", "SKILL.md section 4 (full reconciliation)"),
+    "unknown": ("read", "references/reconciliation.md (Full reconciliation)"),
     "changes-requested": ("ask", "Review at {head7} requested changes: render a repair brief "
-                                 "(SKILL.md section 5 step 6), or return the task to design?"),
+                                 "(references/review-dispatch.md step 6), or return the task to design?"),
     "blocked": ("ask", "Worker in {ws} is blocked: read its pane and answer it, or stop it?"),
     "abandoned-candidate": ("ask", "Workspace {ws} and its worktree are gone with no completion: "
                                    "record abandoned?"),
@@ -4490,7 +4492,7 @@ NEXT_ACTIONS = {
     "failed": ("ask", "Attempt failed at {head7}: repair, relaunch, or record failed?"),
     "relaunch-dead-worker": ("ask", "Worker {agent} ({phase} launch {launch}, pane {pane}) is "
                                     "gone with no done record: relaunch the {phase} phase "
-                                    "(SKILL.md section 4), or stop?"),
+                                    "(references/checkin-actions.md), or stop?"),
 }
 ADAPTER_PATH = Path(__file__).resolve().parent / "herdr_dispatch.py"
 

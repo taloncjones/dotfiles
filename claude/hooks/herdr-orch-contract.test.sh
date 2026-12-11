@@ -209,7 +209,7 @@ ok "skill: backstop arms the keepalive watch and drops the heartbeat re-arm rule
 ok "skill: unverifiable evidence is the integrity halt, never retried" \
   "grep -Fq 'unverifiable-evidence' $SKILL && grep -Fq 'not retried' $SKILL"
 ok "skill: dirty worktree after a Claude review is reported" \
-  "grep -Fq 'dirty=yes' $SKILL"
+  "grep -Fq 'dirty=yes' $REFS/review-dispatch.md"
 ok "director-launch names the dotfiles guard-edit rules" \
   "grep -Fq -- '--allowedTools' zsh/claude-account.zsh && grep -Fq -- \"'Edit(/**)'\" zsh/claude-account.zsh && grep -Fq 'allowedTools' $REFS/director-launch.md && grep -Fq 'as its own Bash call' $SKILL"
 ok "skill: run-think always runs in the background" \

@@ -258,8 +258,7 @@ SH2
 check "docs: section 6a step 7 syncs the main checkout before teardown and only reports update --ai" <<'SH2'
 python3 - <<'PY'
 import re, sys
-s = open("claude/skills/herdr-orchestration/SKILL.md", encoding="utf-8").read()
-sec = s[s.index("\n## 6a. "):s.index("\n## 7. ")]
+sec = open("claude/skills/herdr-orchestration/references/director-merge.md", encoding="utf-8").read()
 m = re.search(r"^7\. ", sec, re.M)
 assert m, "no step 7 in section 6a"
 step = " ".join(sec[m.start():].split())
