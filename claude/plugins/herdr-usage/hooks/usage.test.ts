@@ -213,3 +213,29 @@ test('Stop and SessionEnd pass the result through unchanged', async ($, on) => {
   await clock.settle()
   expect(w.runs.filter(a => a[2] === 'record-usage').length).toBe(2)
 })
+
+test('HERDR_PERSONAL=1 adds --personal once to usage-status and record-usage, otherwise never', async ($, on) => {
+  const w = newWorld({ HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'ws1', HERDR_PANE_ID: 'p1', HERDR_PERSONAL: '1' })
+  w.stdout = '{"v":1,"used_pct":10,"ctx_ts":3600,"task_id":"t1","task":null}'
+  const clock = stub(on, w)
+  await boot($, clock)
+  await $.turn.complete(turn(undefined, 100, 10))
+  await $.classic.Stop({})
+  await clock.settle()
+  const verbs = w.runs.filter(a => a[2] === 'record-usage' || a[2] === 'usage-status')
+  expect(verbs.some(a => a[2] === 'record-usage')).toBe(true)
+  expect(verbs.some(a => a[2] === 'usage-status')).toBe(true)
+  for (const argv of verbs) expect(argv.filter(a => a === '--personal').length).toBe(1)
+})
+
+test('without HERDR_PERSONAL no usage verb gets --personal', async ($, on) => {
+  const w = newWorld({ HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'ws1', HERDR_PANE_ID: 'p1' })
+  w.stdout = '{"v":1,"used_pct":10,"ctx_ts":3600,"task_id":"t1","task":null}'
+  const clock = stub(on, w)
+  await boot($, clock)
+  await $.turn.complete(turn(undefined, 100, 10))
+  await $.classic.Stop({})
+  await clock.settle()
+  expect(w.runs.length).toBeGreaterThan(0)
+  for (const argv of w.runs) expect(argv).not.toContain('--personal')
+})
