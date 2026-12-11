@@ -8250,20 +8250,35 @@ def test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting
     assert line == "outgoing: pane w9:p1 left open (not-outgoing)", line
 
 
-def test_close_shell_pane_rechecks_the_fence_after_the_last_pane_probe():
+def test_close_shell_pane_stops_on_a_stale_fence_before_any_close():
     shell = out_proc(99)
     gone = "!agent_not_found"
     table = {("agent", "get"): [gone], ("pane", "get"): [{"type": "pane_info"}],
              ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}
     script = OutScript(table)
     def authority(rd, session, fence):
-        # The lease moves once the final agent probe has run.
-        if script.verbs().count(("agent", "get")) >= 2:
+        # The lease moved while earlier probes ran.
+        if script.verbs().count(("agent", "get")) >= 1:
             return "stale", None
         return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": []}
     with out_patched(script, authority=authority):
         got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
     assert got == "stale", got
+    assert ("pane", "close") not in script.verbs(), script.calls
+
+
+def test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock():
+    shell = out_proc(99)
+    table = {("agent", "get"): ["!agent_not_found"], ("pane", "get"): [{"type": "pane_info"}],
+             ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}
+    script = OutScript(table)
+    def authority(rd, session, fence):
+        # A replacement agent starts in the pane while the owner lock is awaited.
+        table[("agent", "get")] = [out_agent("working")]
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": []}
+    with out_patched(script, authority=authority):
+        got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
+    assert got == "changed", got
     assert ("pane", "close") not in script.verbs(), script.calls
 
 
@@ -8591,8 +8606,10 @@ for name, test in (
      test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait),
     ("close-outgoing sends no /exit when the pane process changes during the exiting append",
      test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append),
-    ("close_shell_pane rechecks the fence after the last pane probe",
-     test_close_shell_pane_rechecks_the_fence_after_the_last_pane_probe),
+    ("close_shell_pane reprobes after authority waits on the owner lock",
+     test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock),
+    ("close_shell_pane stops on a stale fence before any close",
+     test_close_shell_pane_stops_on_a_stale_fence_before_any_close),
 ):
     check(name, test)
 

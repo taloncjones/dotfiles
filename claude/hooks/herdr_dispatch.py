@@ -2103,14 +2103,16 @@ def close_shell_pane(herdr_cli, pane_id, rd, session, fence, env):
             return "gone" if str(exc).endswith(": pane_not_found") else "error"
         if not _await_pane_idle(herdr_cli, pane_id, env):
             return "busy"
-        # Back to back right before the close: herdr has no compare-and-close.
-        # The fence check goes last so a lease that moved during the probes is caught.
-        idle = _pane_idle(herdr_cli, pane_id, env)
-        gone = _row_agent(herdr_cli, row, env)[0] == "gone"
+        # authority can wait on the owner lock, so it runs before the final probes;
+        # herdr has no compare-and-close, so probes and close follow back to back.
         verdict, _info = core.outgoing_authority(rd, session, fence)
         if verdict == "stale":
             return "stale"
-        if verdict != "ok" or not idle or not gone:
+        if verdict != "ok":
+            return "changed"
+        idle = _pane_idle(herdr_cli, pane_id, env)
+        gone = _row_agent(herdr_cli, row, env)[0] == "gone"
+        if not idle or not gone:
             return "changed"
         _run_herdr(herdr_cli, ["pane", "close", pane_id], env=env)
         return "closed"
