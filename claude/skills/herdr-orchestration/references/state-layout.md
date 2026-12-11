@@ -69,6 +69,7 @@ STATE_ROOT/
     decisions.jsonl.pre-restore       # backup `restore-legacy-decisions` makes of decisions.jsonl before it overwrites it
     away.json                         # away-mode flag (see "away.json and asks.jsonl" below); `away` writes it
     asks.jsonl                        # owner questions queued while away; `queue-ask` and `drop-ask` append
+    fleet-scope.json                  # out-of-scope mark for `fleet-status` (see "fleet-scope.json" below); `ceo-scope` writes it
     relays.jsonl                      # owner direction relayed by the CEO (see "relays.jsonl" below); `ceo-relay` appends
     rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
     tasks/
@@ -341,6 +342,18 @@ id, more than 10 ids, a stale fence or a foreign session. No `--todo` clears
 the queue. `session` and `fence` are an audit trail only. The fleet panel's
 Queue tab reads the file for display; nothing else does. A missing file is an
 empty queue; a file of another shape reads as unreadable.
+
+### `fleet-scope.json`
+
+`{"v":1,"out":<bool>,"fence":<int|null>,"ts":<iso>,"session":<id>,"draft":<8 hex>}`,
+replaced whole (atomic) by `ceo-scope --out|--in` after an owner-approved
+draft, never deleted. A missing file reads as in scope; any other shape reads
+as unreadable. `fence` is the `owner.json` fence when the mark was set (`null`
+when `owner.json` was missing, and for `--in`). The mark hides a repository in
+`fleet-status` only while `out` is true, the lease is not live and the fence
+still equals the current `owner.json` fence (or is `null` with no
+`owner.json`). A new claim moves the fence and voids the mark; the file stays
+on disk unused.
 
 ### `away.json` and `asks.jsonl`
 

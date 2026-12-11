@@ -731,7 +731,7 @@ git init -q "$SBHOME/Git/personal/repo"
 ceo_settings() {    # ceo_settings <account_root> <deny list> <folder>
     core="$1/hooks/herdr_orch_core.py"
     guard="python3 $1/hooks/ceo_guard.py --core $core --folder $3"
-    allow='"Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)","Bash(python3 '"$core"' ceo-relay:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py list:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py load:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py save:*)","Bash(bash '"$1"'/skills/lib/work-state.sh:*)"'
+    allow='"Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)","Bash(python3 '"$core"' ceo-relay:*)","Bash(python3 '"$core"' ceo-scope:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py list:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py load:*)","Bash(python3 '"$1"'/skills/handoff/scripts/handoff.py save:*)","Bash(bash '"$1"'/skills/lib/work-state.sh:*)"'
     printf '%s' '{"permissions":{"allow":['"$allow"'],"deny":['"$2"',"Agent","Monitor","Workflow","RemoteTrigger","CronCreate","Artifact","WebFetch","WebSearch","EnterWorktree","Edit","Write","NotebookEdit"]},"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"'"$guard"'"}]}],"PostToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"'"$guard"'"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'"$guard"'"}]}]}}'
 }
 rec="$TMP/rec"; : >"$rec"

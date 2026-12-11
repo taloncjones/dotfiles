@@ -4626,18 +4626,29 @@ def pending_since(rd, task):
     return _utc_stamp(task.get("updated")) or _utc_stamp(task.get("created"))
 
 
-def owner_lease(rd, now) -> str:
-    """live, stale, absent or unreadable for the owner.json mirror, by
-    heartbeat age alone (post_wake delivers to an idle live holder too)."""
+ABSENT = "absent"      # owner_snapshot fence: no owner.json
+INVALID = "invalid"    # owner_snapshot fence: unreadable file or no int fence
+
+
+def owner_snapshot(rd, now) -> tuple:
+    """(lease, fence) from one read of owner.json. lease is live, stale, absent
+    or unreadable by heartbeat age alone (post_wake delivers to an idle live
+    holder too); fence is an int, ABSENT or INVALID."""
     try:
         owner = json.loads(read_payload_text(_owner_path(rd)))
     except (FileNotFoundError, NotADirectoryError):
-        return "absent"
+        return "absent", ABSENT
     except (OSError, ValueError):
-        return "unreadable"
+        return "unreadable", INVALID
     if not isinstance(owner, dict):
-        return "unreadable"
-    return "live" if heartbeat_reason(owner.get("heartbeat_ts"), now) == "ok" else "stale"
+        return "unreadable", INVALID
+    lease = "live" if heartbeat_reason(owner.get("heartbeat_ts"), now) == "ok" else "stale"
+    fence = owner.get("fence")
+    return lease, (fence if isinstance(fence, int) and not isinstance(fence, bool) else INVALID)
+
+
+def owner_lease(rd, now) -> str:
+    return owner_snapshot(rd, now)[0]
 
 
 def pending_report(rd, now) -> dict:
@@ -7393,6 +7404,31 @@ def fleet_repo_ok(root, slug) -> bool:
     return False
 
 
+FLEET_SCOPE_FILE = "fleet-scope.json"
+
+
+def repo_scope(rd, fence) -> str:
+    """in, out or unreadable for a repository's fleet-scope.json, given the
+    owner_snapshot fence. A mark holds only while its fence equals the
+    snapshot's, so a later claim (or lost ownership evidence) voids it."""
+    try:
+        mark = json.loads(read_payload_text(Path(rd) / FLEET_SCOPE_FILE))
+    except (FileNotFoundError, NotADirectoryError):
+        return "in"
+    except (OSError, ValueError):
+        return "unreadable"
+    if not (isinstance(mark, dict) and mark.get("v") == 1 and isinstance(mark.get("out"), bool)):
+        return "unreadable"
+    mfence = mark.get("fence")
+    if mfence is not None and (not isinstance(mfence, int) or isinstance(mfence, bool)):
+        return "unreadable"
+    if not mark["out"]:
+        return "in"
+    if mfence is None:
+        return "out" if fence == ABSENT else "in"
+    return "out" if fence == mfence else "in"
+
+
 def fleet_repo_slugs(root) -> list:
     try:
         names = payload_names(root)
@@ -7481,7 +7517,9 @@ def fleet_report(root, now) -> dict:
     poll, reason = _checkin_poll(argparse.Namespace(agents_json=None, workspaces_json=None))
     for slug in fleet_repo_slugs(root):
         rd = Path(root) / slug
-        lease = owner_lease(rd, now)
+        lease, fence = owner_snapshot(rd, now)
+        scope = repo_scope(rd, fence)
+        hidden = scope == "out" and lease != "live"
         try:
             live = live_asks(rd)
             asks = [{"id": _fleet_clean(a["id"]), "task": _fleet_clean(a["task"] or "repo-wide"),
@@ -7494,8 +7532,8 @@ def fleet_report(root, now) -> dict:
         pending = sum(1 for t in tasks if t["action"] != "none")
         repos.append({"repo_slug": slug, "lease": lease, "open": len(tasks), "pending": pending,
                       "unreadable": unreadable,
-                      "attention": ["director-down"] if lease != "live" and pending else [],
-                      "tasks": tasks, "asks": asks})
+                      "attention": ["director-down"] if lease != "live" and pending and not hidden else [],
+                      "tasks": tasks, "asks": asks, "scope": scope, "hidden": hidden})
     return {"root": str(root), "poll": "ok" if poll is not None else f"failed ({reason})",
             "repos": repos}
 
@@ -7518,12 +7556,18 @@ def _fleet_status(value) -> str:
 def fleet_text(report) -> str:
     lines = [f"root: {report['root']}", f"poll: {report['poll']}"]
     for r in report["repos"]:
+        if r["hidden"]:
+            n_asks = "unreadable" if r["asks"] is None else len(r["asks"])
+            lines.append(f"out-of-scope {r['repo_slug']} open={r['open']} pending={r['pending']} asks={n_asks}")
+            continue
         head = (f"repo {r['repo_slug']} lease={r['lease']} open={r['open']} "
                 f"pending={r['pending']} asks={'unreadable' if r['asks'] is None else len(r['asks'])}")
         if r["unreadable"]:
             head += f" unreadable={r['unreadable']}"
         if r["attention"]:
             head += " attention=" + ",".join(r["attention"])
+        if r["scope"] != "in":
+            head += f" scope={r['scope']}"
         lines.append(head)
         for t in r["tasks"]:
             line = (f"  task {t['task_id']} status={t['status']} pane={t['pane']} merge={t['merge']} "
@@ -7631,10 +7675,10 @@ def _take_relay(ns) -> int:
     return 0
 
 
-def _relay_instructions(digest, text) -> list:
+def _relay_instructions(digest, text, what="the relay") -> list:
     return [f"draft {digest}", text,
             "Ask the owner with AskUserQuestion: put the text above in the question body, "
-            f"one option `Post the relay (draft {digest})` and one option `Skip (skip draft {digest})`. "
+            f"one option `Post {what} (draft {digest})` and one option `Skip (skip draft {digest})`. "
             "Then rerun the identical command."]
 
 
@@ -7701,6 +7745,57 @@ def _ceo_relay(ns, root) -> int:
     return 0
 
 
+def scope_full_digest(slug, mark, fence) -> str:
+    blob = json.dumps({"fleet_scope": slug, "mark": mark, "fence": fence}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _ceo_scope(ns, root) -> int:
+    """Owner-approved write of fleet-scope.json; the draft gate matches _ceo_relay."""
+    slug = ns.repo_slug
+    want = "out" if ns.out else "in"
+    if not fleet_repo_ok(root, slug):
+        print(f"scope: {slug} not-a-repo")
+        return 1
+    rd = Path(root) / slug
+    lease, fence = owner_snapshot(rd, time.time())
+    if repo_scope(rd, fence) == want:
+        print(f"scope: {slug} already-{want}")
+        return 0
+    if want == "out":
+        if lease == "live":
+            print(f"scope: {slug} live-lease")
+            return 1
+        if fence == INVALID:
+            print(f"scope: {slug} unreadable-lease")
+            return 1
+    mark_fence = None if want == "in" or fence == ABSENT else fence
+    full = scope_full_digest(slug, want, mark_fence)
+    digest = full[:8]
+    import pr_post_guard as ppg
+    sid = ppg.shim_session_id()
+    if not sid:
+        print("scope: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
+        return 1
+    gate = ppg.gate_dir()
+    if want == "out":
+        shown = f"Mark repository {slug} out of scope in fleet-status (lease fence {'none' if mark_fence is None else mark_fence})"
+    else:
+        shown = f"Mark repository {slug} back in scope in fleet-status"
+    import ceo_guard
+    if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
+        ppg.register_draft(gate, sid, digest, [full], shown, time.time())
+        print("\n".join(_relay_instructions(digest, shown, "the scope mark")))
+        if ppg.draft_path(gate, sid, digest, "spent").exists():
+            print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")
+        print(f"scope: {slug} not-approved draft={digest}")
+        return 3
+    write_json_atomic(rd / FLEET_SCOPE_FILE, {"v": 1, "out": want == "out", "fence": mark_fence,
+                                              "ts": now_iso(), "session": sid, "draft": digest})
+    print(f"scope: {slug} {want}")
+    return 0
+
+
 def _ceo_slug(value):
     if not valid_repo_slug(value):
         raise argparse.ArgumentTypeError("invalid repo-slug")
@@ -7721,10 +7816,17 @@ def _ceo_main(argv) -> int:
     scope = cr.add_mutually_exclusive_group()
     scope.add_argument("--task", default=None)
     scope.add_argument("--ask", default=None)
+    cs = sub.add_parser("ceo-scope", allow_abbrev=False)
+    cs.add_argument("--repo-slug", type=_ceo_slug, required=True)
+    flag = cs.add_mutually_exclusive_group(required=True)
+    flag.add_argument("--out", action="store_true")
+    flag.add_argument("--in", dest="inside", action="store_true")
     ns = ap.parse_args(argv)
     root = state_root()
     if ns.cmd == "ceo-relay":
         return _ceo_relay(ns, root)
+    if ns.cmd == "ceo-scope":
+        return _ceo_scope(ns, root)
     if ns.cmd == "fleet-status":
         report = fleet_report(root, time.time())
         print(json.dumps(report, separators=(",", ":")) if ns.json else fleet_text(report))
@@ -7749,7 +7851,7 @@ def _ceo_main(argv) -> int:
 
 def _main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
-    if args and args[0] in ("fleet-status", "ceo-notice", "ceo-relay"):
+    if args and args[0] in ("fleet-status", "ceo-notice", "ceo-relay", "ceo-scope"):
         return _ceo_main(args)
 
     ap = argparse.ArgumentParser()

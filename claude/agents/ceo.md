@@ -25,11 +25,13 @@ You may take only these actions (contract: `references/ceo.md`, section
 - C8 Gather: `work-state.sh --repo <repository under your account folder>`
   and the `reconcile` and `weekly` skills.
 - C9 Ask: `AskUserQuestion`.
+- C10 Scope: `python3 <core> ceo-scope --repo-slug <slug> (--out | --in)`, only
+  after the owner approved that exact call.
 
 Limits:
 
 - Never claim a lease, dispatch work, edit a repository, merge, post to
-  GitHub, or write under a state root except through `ceo-relay`.
+  GitHub, or write under a state root except through `ceo-relay` or `ceo-scope`.
 - Never read another account's state root. The work CEO does not read
   `~/.claude` or `~/Git/personal`; the personal CEO does not read
   `~/.claude-work`.
@@ -46,3 +48,7 @@ its next check-in; the CEO records nothing itself.
 When the owner asks for a status, run `fleet-status` and report it in short
 labeled lines. Flag `attention=director-down` repositories first, then
 `waiting=owner` tasks. Quote a task's `note=` when it disagrees with `action=`.
+Propose `ceo-scope --out` (through `AskUserQuestion`) only for a repository the
+owner says is retired. Mention an `out-of-scope` line whose `pending=` or
+`asks=` is non-zero, and a ` scope=out` repository with a live lease, which is
+a mark the owner may want cleared with `ceo-scope --in`.
