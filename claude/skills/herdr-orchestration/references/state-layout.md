@@ -69,8 +69,9 @@ STATE_ROOT/
     decisions.jsonl.pre-restore       # backup `restore-legacy-decisions` makes of decisions.jsonl before it overwrites it
     away.json                         # away-mode flag (see "away.json and asks.jsonl" below); `away` writes it
     asks.jsonl                        # owner questions queued while away; `queue-ask` and `drop-ask` append
+    fleet-scope.json                  # out-of-scope mark for `fleet-status` (see "fleet-scope.json" below); `ceo-scope` writes it
     relays.jsonl                      # owner direction relayed by the CEO (see "relays.jsonl" below); `ceo-relay` appends
-    rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
+    rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover|outgoing, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
     tasks/
       <task_id>.json                  # durable task record
       <task_id>.done.json             # impl worker completion record
@@ -252,7 +253,12 @@ deleted only by compare-and-delete on `token`. `claim-owner` and
 fence equal `from_session`/`from_fence`. In one owner transaction adoption
 appends `{"v":2,"event":"adopted","handover":<sha256(token)[:16]>,...}` to
 `rollover.jsonl`, deletes the marker, then writes the lease and the mirror;
-the token itself is never logged. A malformed or expired marker reads as
+the token itself is never logged. The adopted line also records `from_pane`
+(the outgoing pane), `from_pid` and `from_pid_start` (the outgoing lease's pid
+and start id). `close-outgoing` appends `{"event":"outgoing","handover":<id>,
+"result":<word>,"attempt":<id>}` lines: `exiting` (intent, carries `attempt`),
+retryable results, and a final `closed`, `gone`, `no-agent`, `not-outgoing`,
+`lease-holder` or `manual`. A malformed or expired marker reads as
 absent. `carry` (at most 4000 characters) is printed as `carried:` lines in
 the new director's startup block.
 
@@ -341,6 +347,18 @@ id, more than 10 ids, a stale fence or a foreign session. No `--todo` clears
 the queue. `session` and `fence` are an audit trail only. The fleet panel's
 Queue tab reads the file for display; nothing else does. A missing file is an
 empty queue; a file of another shape reads as unreadable.
+
+### `fleet-scope.json`
+
+`{"v":1,"out":<bool>,"fence":<int|null>,"ts":<iso>,"session":<id>,"draft":<8 hex>}`,
+replaced whole (atomic) by `ceo-scope --out|--in` after an owner-approved
+draft, never deleted. A missing file reads as in scope; any other shape reads
+as unreadable. `fence` is the `owner.json` fence when the mark was set (`null`
+when `owner.json` was missing, and for `--in`). The mark hides a repository in
+`fleet-status` only while `out` is true, the lease is not live and the fence
+still equals the current `owner.json` fence (or is `null` with no
+`owner.json`). A new claim moves the fence and voids the mark; the file stays
+on disk unused.
 
 ### `away.json` and `asks.jsonl`
 
@@ -975,7 +993,11 @@ The verb accepts a write only from the process the dispatcher recorded
 (`runtime_pid`, `runtime_started_ns`) for the pane's current attempt, keeps at
 most 64 runs, and exits 5 on a malformed file (`status` then shows
 `{"error": "unreadable"}`; rename the file to recover). `$CORE usage-status`
-reads it; `status` adds a `usage` fold per task.
+reads it; `status` adds a `usage` fold per task. A run's `cost_usd_estimate`
+must be null or a number from 0 to 1,000,000 (`USAGE_MAX_COST_USD`); anything
+else is malformed. Both
+verbs take `--personal` to select the personal state root, and the mod
+forwards it when `HERDR_PERSONAL=1`.
 
 ### `tasks/<task_id>.spend.jsonl` -- mech spend ledger
 

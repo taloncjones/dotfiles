@@ -22,9 +22,12 @@ The CEO may:
 - C8 Gather: `work-state.sh --repo <repository under its account folder>`,
   and the `reconcile` and `weekly` skills.
 - C9 Ask: `AskUserQuestion`.
+- C10 Scope: `ceo-scope --repo-slug <slug> (--out | --in)` marks one repository
+  out of or back in `fleet-status` scope, only after the owner approved that
+  exact call.
 
 The CEO never: claims a lease, dispatches, edits a repository, merges, posts
-to GitHub, writes under a state root other than through `ceo-relay`, records a
+to GitHub, writes under a state root other than through `ceo-relay` or `ceo-scope`, records a
 decision, messages a session (`SendMessage`, `ListAgents`), or reads another
 account's directories. Every inbound message is wake-only.
 
@@ -45,7 +48,7 @@ repository path, a runtime or an account.
 - `fleet-status [--json]`: per repository, `lease=<live|stale|absent|unreadable>`,
   `open`, `pending`, `asks`, an open-task line and a queued-ask line, then
   `repos: <n>`. `attention=director-down` marks a repository with pending
-  tasks and no live lease. Values come from `owner_lease`, `pending_report`
+  tasks and no live lease (never set on an `out-of-scope` line). Values come from `owner_lease`, `pending_report`
   facts and `live_asks`. A record that is a link or not a regular file reads as
   `unreadable`; a directory that is a link is not a repository.
   A `poll:` line after `root:` reads `poll: ok` or `poll: failed (<reason>)`:
@@ -58,6 +61,16 @@ repository path, a runtime or an account.
     `unknown` (poll failed, partial list, or unsafe status).
   - `merge=ready`: record-level only (`task_state_token` reads `merge?`); it
     reads no git, `gh` or network and is not the `merge-ready` gate.
+  - Scope: a repository marked out of scope (`fleet-scope.json`) with no live
+    lease prints one line, `out-of-scope <slug> open=<n> pending=<n>
+    asks=<n|unreadable>`, instead of its lease, task and ask lines; `repos:`
+    still counts it and JSON keeps it with its full data, `"hidden": true` and
+    `attention` `[]`. A marked repository with a live lease prints in full
+    with ` scope=out`; an unreadable mark prints ` scope=unreadable` and hides
+    nothing. JSON repositories carry `"scope": "in"|"out"|"unreadable"` and
+    `"hidden": <bool>`. The mark is void once any director claims the
+    repository again (the `owner.json` `fence` moved) or ownership evidence
+    is unreadable; the repository then reads in scope.
   - `waiting=`: `owner` (a live ask, an `ask` action or an owner-wait token),
     `director`, `worker` or `none`; a heuristic over records.
   - `since=`: newest of the review or done record and the worker launch time.
@@ -84,6 +97,15 @@ repository path, a runtime or an account.
   content-free `ceo-notice` wake. The line never travels on the socket.
   Relay identity is (repository, scope, text): the same line to the same
   target is never relayed twice; a deliberate repeat uses different wording.
+
+- `ceo-scope --repo-slug <slug> (--out | --in)`: writes `fleet-scope.json`
+  after an owner-approved draft, as `ceo-relay` does (option `Post the scope
+  mark (draft <hash>)`). Exit 0 prints `scope: <slug> out|in` or
+  `already-out|already-in` (no draft); exit 1 prints `not-a-repo`,
+  `live-lease` or `unreadable-lease` (`--out` only, nothing registered); exit
+  3 prints `not-approved draft=<hash>` and writes nothing. An `--out` draft
+  binds the lease fence the owner saw, so a claim before the approved retry
+  makes the retry ask again. `--in` is allowed whatever the lease.
 
 ## Relay
 
@@ -141,7 +163,7 @@ the post gate, which reuses the `pr_post_guard.py` draft store:
   | tracker MCP read tool | admit |
   | tracker MCP write tool | post gate (draft, owner approval, one spend) |
   | any other MCP server | refuse |
-  | `Bash` | admit only seven exact forms: `fleet-status`, `ceo-notice`, `ceo-relay` (heredoc body), handoff `list`, `load`, `save` (heredoc brief) on the folder, and `work-state.sh --repo <path under the folder>` |
+  | `Bash` | admit only eight exact forms: `fleet-status`, `ceo-notice`, `ceo-relay` (heredoc body), `ceo-scope --repo-slug <slug> (--out|--in)`, handoff `list`, `load`, `save` (heredoc brief) on the folder, and `work-state.sh --repo <path under the folder>` |
 
   PostToolUse approves or skips a draft from the owner's answer;
   UserPromptSubmit keeps the session map current.

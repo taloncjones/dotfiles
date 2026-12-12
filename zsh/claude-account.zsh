@@ -266,6 +266,7 @@ function ceo() {    # ceo() launches the per-account CEO (read-only fleet view) 
     guard="python3 $root/hooks/ceo_guard.py --core $core --folder $PWD"
     allow='"Bash(python3 '"$core"' fleet-status:*)","Bash(python3 '"$core"' ceo-notice:*)"'
     allow+=',"Bash(python3 '"$core"' ceo-relay:*)"'
+    allow+=',"Bash(python3 '"$core"' ceo-scope:*)"'
     allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py list:*)"'
     allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py load:*)"'
     allow+=',"Bash(python3 '"$root"'/skills/handoff/scripts/handoff.py save:*)"'

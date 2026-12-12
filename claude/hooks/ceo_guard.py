@@ -115,17 +115,18 @@ def tracker_write(payload, name, tool_input):
     return "\n".join(lines)
 
 
-def bind_session(payload):
+def bind_session(payload, command=""):
     """Point this Claude process's pid map at the payload session; -> refusal or None."""
     ppg = pr_post_guard()
+    verb = "ceo-scope" if " ceo-scope " in command else "ceo-relay"
     sid = payload.get("session_id")
     if not isinstance(sid, str) or not ppg.SID_RE.fullmatch(sid):
-        return "[X] ceo guard: ceo-relay needs a session id; call refused"
+        return f"[X] ceo guard: {verb} needs a session id; call refused"
     try:
         directory = ppg.gate_dir()
         ppg.write_atomic(directory / f"pid-{os.getppid()}.sid", sid)
     except OSError:
-        return "[X] ceo guard: could not bind the session for ceo-relay; call refused"
+        return f"[X] ceo guard: could not bind the session for {verb}; call refused"
     return None
 
 
@@ -153,7 +154,7 @@ def heredoc_body(command, prefix_pattern, delimiter):
 
 
 def bash_form(command, core, folder):
-    """-> the matched form number (1-7) or None."""
+    """-> the matched form number (1-8) or None."""
     if not isinstance(command, str):
         return None
     base = "python3 " + core
@@ -171,6 +172,8 @@ def bash_form(command, core, folder):
         if text and len(text) <= RELAY_MAX and "\r" not in body[0] and text != "CEO_RELAY":
             return 3
         return None
+    if re.fullmatch(re.escape(base) + r" ceo-scope --repo-slug " + SLUG + r" --(out|in)", command):
+        return 8
     if not folder:
         return None
     handoff = "python3 " + root + "/skills/handoff/scripts/handoff.py"
@@ -191,6 +194,7 @@ def allowed_forms(core) -> list:
     base = "python3 " + core
     return [base + " fleet-status [--json]", base + " ceo-notice (--all-live | --repo-slug <slug>)",
             base + " ceo-relay --repo-slug <slug> [--task <id> | --ask <id>] <<'CEO_RELAY' (one line)",
+            base + " ceo-scope --repo-slug <slug> (--out | --in)",
             "handoff.py list|load|save --repo <folder> --runtime claude (save: --brief-file - <<'CEO_BRIEF')",
             "bash <root>/skills/lib/work-state.sh --repo <folder>/<path>"]
 
@@ -220,7 +224,7 @@ def decide(raw, core, folder=None):
         form = bash_form(command, core, folder)
         if form is None:
             return "[X] ceo guard: Bash may run only one of:\n  " + "\n  ".join(allowed_forms(core))
-        return bind_session(payload) if form == 3 else None
+        return bind_session(payload, command) if form in (3, 8) else None
     mcp = tracker_tool(name)
     if mcp and is_tracker_server(mcp[0]):
         if is_read_tool(mcp[1]):

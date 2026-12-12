@@ -253,9 +253,9 @@ nonzero exit is reported and does not make the check-in incomplete.
 
 Each `action` names the transition still to be written (the core's
 `NEXT_ACTIONS` maps each to its `next:` line) and fires only while it is
-unrecorded. Two non-task lines also set `changed: yes`:
-`review-overdue <task> ...` (section 5 step 6) and `rollover-due ...`
-(section 1a).
+unrecorded. Three non-task lines also set `changed: yes`:
+`review-overdue <task> ...` (section 5 step 6), `rollover-due ...`
+(section 1a) and `rollover-outgoing ...` (1a, run its `close-outgoing` line).
 
 `paused` and `failed` are recorded by a field: once a stopped plan or
 implement attempt will not be reprompted, `write-task --present` the full

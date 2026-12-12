@@ -1930,6 +1930,7 @@ def fold_status(events):
 USAGE_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens", "turns")
 USAGE_MAX_RUNS = 64
+USAGE_MAX_COST_USD = 1_000_000
 USAGE_MAX_JSON = 64 * 1024
 _USAGE_RUN_RE = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")
 _USAGE_AGENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -1945,7 +1946,7 @@ def _count_ok(v):
 
 def _cost_ok(v):
     return v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)
-                         and math.isfinite(v) and v >= 0)
+                         and 0 <= v <= USAGE_MAX_COST_USD)
 
 
 def _usage_agents_ok(agents):
@@ -3255,7 +3256,9 @@ def claim_owner(rd, session_id, host, pid, stale_secs=900, messaging_socket=None
             append_rollover_event(rd, event="adopted", handover=handover_id(marker["token"]),
                                   from_session=handover_from[0], from_fence=handover_from[1],
                                   session=session_id, fence=handover_from[1] + 1,
-                                  pane=marker["pane"])
+                                  pane=marker["pane"], from_pane=marker["from_pane"],
+                                  from_pid=_int_or_none(tx.current.get("pid")),
+                                  from_pid_start=_str_or_none(tx.current.get("pid_start")))
             clear_rollover_pending(rd, marker["token"])
         old = tx.current
         gone = None
@@ -3376,8 +3379,70 @@ def clear_rollover_pending(rd, token):
 
 def append_rollover_event(rd, **fields):
     rec = {"v": 2, "ts": now_iso(), **fields}
-    append_payload(Path(rd) / "rollover.jsonl",
-                   (json.dumps(rec, separators=(",", ":")) + "\n").encode())
+    _append_jsonl(Path(rd) / "rollover.jsonl", [rec], separators=(",", ":"))
+
+
+def _int_or_none(value):
+    return value if type(value) is int else None
+
+
+def _str_or_none(value):
+    return value if isinstance(value, str) and value else None
+
+
+OUTGOING_FINAL = ("closed", "gone", "no-agent", "not-outgoing", "lease-holder", "manual")
+OUTGOING_RETRYABLE = ("working", "blocked", "unknown", "exit-incomplete", "busy",
+                      "changed", "error")
+
+
+def outgoing_authority(rd, session, fence, act=None):
+    """May this lease holder close the predecessor pane of the last handover?
+
+    -> ("stale", None) when the fence fails; ("error", None) when the log cannot
+    be read; ("none", None) when no adoption in
+    scope, the lease does not name its successor, or a final result is logged;
+    else ("ok", {"adopted", "outgoing", "lease_pid"}). One owner transaction.
+    With act, the verdict is computed inside that transaction and an "ok" runs
+    act(info) before the lock is released; its result lands in info["acted"]."""
+    try:
+        with owner_transaction(rd) as tx:
+            if not tx.check(session, fence):
+                return "stale", None
+            try:
+                text = read_payload_text(Path(rd) / "rollover.jsonl")
+            except FileNotFoundError:
+                text = ""
+            except (OSError, ValueError):
+                return "error", None
+            verdict, info = _outgoing_verdict(tx.current, text)
+            if verdict == "ok" and act is not None:
+                info["acted"] = act(info)
+            return verdict, info
+    except (OSError, ValueError):
+        return "error", None
+
+
+def _outgoing_verdict(lease, text):
+    """(verdict, info) for outgoing_authority from the lease and rollover text."""
+    adopted, lines = None, []
+    for line in text.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("v") != 2:
+            continue
+        if (rec.get("event") == "adopted" and isinstance(rec.get("from_pane"), str)
+                and SHELL_SAFE_RE.fullmatch(rec["from_pane"])):
+            adopted = rec
+        elif rec.get("event") == "outgoing":
+            lines.append(rec)
+    if adopted is None or not handed_to(lease, adopted):
+        return "none", None
+    mine = [r for r in lines if r.get("handover") == adopted.get("handover")]
+    if any(r.get("result") in OUTGOING_FINAL for r in mine):
+        return "none", None
+    return "ok", {"adopted": adopted, "outgoing": mine, "lease_pid": lease.get("pid")}
 
 
 def rollover_adopted(rd, **match):
@@ -3411,11 +3476,14 @@ def rollover_warning(reason) -> str:
             "and ask the human (takeover is a human decision).")
 
 
-def rollover_info(slug, session, fence, watch, header="lease re-established in place.", carry="") -> str:
+def rollover_info(slug, session, fence, watch, header="lease re-established in place.", carry="",
+                  outgoing="") -> str:
     pids, wstate = watch
     lines = [f"[INFO] herdr director rollover: {header}",
              f"repo_slug={slug} session={session} fence={fence}"]
     lines += [f"carried: {line}" for line in carry.splitlines() if line.strip()]
+    if outgoing:
+        lines.append(outgoing)
     if wstate == "live":
         lines += [f"watch: live (pids {','.join(map(str, pids))}); do not arm another. Its Monitor task id",
                   "did not survive /clear; on yielding ownership, stop it from a fresh scan:",
@@ -4533,6 +4601,23 @@ def next_line(task, facts, ctx):
     return f"  next: run {_command(ADAPTER_PATH, template, *args)}"
 
 
+def rollover_outgoing_status(rd, ns, poll):
+    """(pane, status) when the check-in should offer close-outgoing, else None."""
+    if poll is None:
+        return None
+    verdict, info = outgoing_authority(rd, ns.session, ns.fence)
+    if verdict != "ok":
+        return None
+    pane = info["adopted"]["from_pane"]
+    if any(r.get("result") == "exiting" for r in info["outgoing"]):
+        return pane, "exiting"
+    for agents in poll["agents"].values():
+        for agent in agents:
+            if agent.get("pane_id") == pane and agent.get("agent_status") in IDLE_AGENT_STATES:
+                return pane, agent["agent_status"]
+    return None
+
+
 def checkin_report(ns, rd):
     """The check-in lines as (line, task, facts); task and facts are None on
     a non-task line. `checkin` and `next` print the same lines."""
@@ -4586,6 +4671,10 @@ def checkin_report(ns, rd):
     if due:
         emit(f"rollover-due used_pct={due[0]} threshold={due[1]}")
         changed = True
+    outgoing = rollover_outgoing_status(rd, ns, poll)
+    if outgoing:
+        emit(f"rollover-outgoing pane={outgoing[0]} agent={outgoing[1]}")
+        changed = True
     emit(f"changed: {'yes' if changed else 'no'}")
     return rows
 
@@ -4626,18 +4715,29 @@ def pending_since(rd, task):
     return _utc_stamp(task.get("updated")) or _utc_stamp(task.get("created"))
 
 
-def owner_lease(rd, now) -> str:
-    """live, stale, absent or unreadable for the owner.json mirror, by
-    heartbeat age alone (post_wake delivers to an idle live holder too)."""
+ABSENT = "absent"      # owner_snapshot fence: no owner.json
+INVALID = "invalid"    # owner_snapshot fence: unreadable file or no int fence
+
+
+def owner_snapshot(rd, now) -> tuple:
+    """(lease, fence) from one read of owner.json. lease is live, stale, absent
+    or unreadable by heartbeat age alone (post_wake delivers to an idle live
+    holder too); fence is an int, ABSENT or INVALID."""
     try:
         owner = json.loads(read_payload_text(_owner_path(rd)))
     except (FileNotFoundError, NotADirectoryError):
-        return "absent"
+        return "absent", ABSENT
     except (OSError, ValueError):
-        return "unreadable"
+        return "unreadable", INVALID
     if not isinstance(owner, dict):
-        return "unreadable"
-    return "live" if heartbeat_reason(owner.get("heartbeat_ts"), now) == "ok" else "stale"
+        return "unreadable", INVALID
+    lease = "live" if heartbeat_reason(owner.get("heartbeat_ts"), now) == "ok" else "stale"
+    fence = owner.get("fence")
+    return lease, (fence if isinstance(fence, int) and not isinstance(fence, bool) else INVALID)
+
+
+def owner_lease(rd, now) -> str:
+    return owner_snapshot(rd, now)[0]
 
 
 def pending_report(rd, now) -> dict:
@@ -6185,27 +6285,25 @@ def _resume_owner(ns) -> int:
     return 0
 
 
+def _close_outgoing(ns) -> int:
+    """close-outgoing: close the predecessor pane the last handover left open."""
+    _require(valid_repo_slug(ns.repo_slug), "invalid repo-slug")
+    import shutil
+    from herdr_dispatch import close_outgoing
+    rd = repo_dir(ns.repo_slug)
+    line = close_outgoing(rd, ns.session, ns.fence, os.environ.get("HERDR_PANE_ID", ""),
+                          shutil.which("herdr"), dict(os.environ))
+    print(line)
+    return 1 if line == "owner: stale-fence" else 0
+
+
 def _runtime_ancestor_ok(row):
     """True when this process descends from the row's recorded runtime process
     and that process started within the dispatcher's slop of the record."""
     import herdr_dispatch  # lazy: herdr_dispatch imports this module
 
     pid, started = row.get("runtime_pid"), row.get("runtime_started_ns")
-    if pid == os.getpid():
-        return False
-    cur = os.getppid()
-    for _ in range(8):
-        if cur == pid:
-            break
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True,
-                                 text=True, timeout=5, check=False).stdout.strip()
-            cur = int(out)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return False
-        if cur < 1:
-            return False
-    else:
+    if not _is_ancestor(pid):
         return False
     try:
         cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True,
@@ -6339,8 +6437,34 @@ def _adopt_rollover(ns) -> int:
     header = (f"lease handed over from session {marker['from_session']} "
               f"(pane {marker['from_pane']}).")
     print(rollover_info(ns.repo_slug, ns.session, fence, watch_state(sock_pid, ns.repo_slug),
-                        header=header, carry=marker["carry"]))
+                        header=header, carry=marker["carry"],
+                        outgoing=outgoing_probe_line(marker["from_pane"])))
     return 0
+
+
+def outgoing_probe_line(pane):
+    """One read-only `herdr agent get` on the outgoing pane, as the adoption block's line."""
+    import shutil
+    from herdr_dispatch_cli import run_herdr
+    exe = shutil.which("herdr")
+    prefix = f"outgoing: pane {pane}"
+    if not exe:
+        return f"{prefix} not checked (herdr error)"
+    try:
+        result = run_herdr(exe, ["agent", "get", pane], env=dict(os.environ), timeout_secs=5)
+    except Exception as exc:  # noqa: BLE001 -- DispatchError lives in a lazily imported module
+        if str(exc).endswith(": agent_not_found"):
+            return f"{prefix} has no agent"
+        return f"{prefix} not checked (herdr error)"
+    record = result.get("agent") if isinstance(result, dict) else None
+    status = record.get("agent_status") if isinstance(record, dict) else None
+    if status in IDLE_AGENT_STATES:
+        return (f"{prefix} left open (agent idle); "
+                "run the close-outgoing line from the first check-in")
+    if not isinstance(status, str):
+        status = "unknown"
+    return (f"{prefix} left open (agent {status}); "
+            "check-in offers close-outgoing once it is idle")
 
 
 ROLLOVER_PROMPT = memory.ROLLOVER_PROMPT  # a user-turn prompt that is not the owner (away-mode.md)
@@ -6544,9 +6668,10 @@ def decision_id():
     return secrets.token_hex(6)
 
 
-def _append_jsonl(path, recs):
+def _append_jsonl(path, recs, separators=None):
     """Append records as one write; a torn last line (no newline) gets one first."""
-    data = "".join(json.dumps(r, sort_keys=True) + "\n" for r in recs).encode("utf-8")
+    data = "".join(json.dumps(r, sort_keys=True, separators=separators) + "\n"
+                   for r in recs).encode("utf-8")
     try:
         tail = read_payload_bytes(path)[-1:]
     except FileNotFoundError:
@@ -7393,6 +7518,31 @@ def fleet_repo_ok(root, slug) -> bool:
     return False
 
 
+FLEET_SCOPE_FILE = "fleet-scope.json"
+
+
+def repo_scope(rd, fence) -> str:
+    """in, out or unreadable for a repository's fleet-scope.json, given the
+    owner_snapshot fence. A mark holds only while its fence equals the
+    snapshot's, so a later claim (or lost ownership evidence) voids it."""
+    try:
+        mark = json.loads(read_payload_text(Path(rd) / FLEET_SCOPE_FILE))
+    except (FileNotFoundError, NotADirectoryError):
+        return "in"
+    except (OSError, ValueError):
+        return "unreadable"
+    if not (isinstance(mark, dict) and mark.get("v") == 1 and isinstance(mark.get("out"), bool)):
+        return "unreadable"
+    mfence = mark.get("fence")
+    if mfence is not None and (not isinstance(mfence, int) or isinstance(mfence, bool)):
+        return "unreadable"
+    if not mark["out"]:
+        return "in"
+    if mfence is None:
+        return "out" if fence == ABSENT else "in"
+    return "out" if fence == mfence else "in"
+
+
 def fleet_repo_slugs(root) -> list:
     try:
         names = payload_names(root)
@@ -7481,7 +7631,9 @@ def fleet_report(root, now) -> dict:
     poll, reason = _checkin_poll(argparse.Namespace(agents_json=None, workspaces_json=None))
     for slug in fleet_repo_slugs(root):
         rd = Path(root) / slug
-        lease = owner_lease(rd, now)
+        lease, fence = owner_snapshot(rd, now)
+        scope = repo_scope(rd, fence)
+        hidden = scope == "out" and lease != "live"
         try:
             live = live_asks(rd)
             asks = [{"id": _fleet_clean(a["id"]), "task": _fleet_clean(a["task"] or "repo-wide"),
@@ -7494,8 +7646,8 @@ def fleet_report(root, now) -> dict:
         pending = sum(1 for t in tasks if t["action"] != "none")
         repos.append({"repo_slug": slug, "lease": lease, "open": len(tasks), "pending": pending,
                       "unreadable": unreadable,
-                      "attention": ["director-down"] if lease != "live" and pending else [],
-                      "tasks": tasks, "asks": asks})
+                      "attention": ["director-down"] if lease != "live" and pending and not hidden else [],
+                      "tasks": tasks, "asks": asks, "scope": scope, "hidden": hidden})
     return {"root": str(root), "poll": "ok" if poll is not None else f"failed ({reason})",
             "repos": repos}
 
@@ -7518,12 +7670,18 @@ def _fleet_status(value) -> str:
 def fleet_text(report) -> str:
     lines = [f"root: {report['root']}", f"poll: {report['poll']}"]
     for r in report["repos"]:
+        if r["hidden"]:
+            n_asks = "unreadable" if r["asks"] is None else len(r["asks"])
+            lines.append(f"out-of-scope {r['repo_slug']} open={r['open']} pending={r['pending']} asks={n_asks}")
+            continue
         head = (f"repo {r['repo_slug']} lease={r['lease']} open={r['open']} "
                 f"pending={r['pending']} asks={'unreadable' if r['asks'] is None else len(r['asks'])}")
         if r["unreadable"]:
             head += f" unreadable={r['unreadable']}"
         if r["attention"]:
             head += " attention=" + ",".join(r["attention"])
+        if r["scope"] != "in":
+            head += f" scope={r['scope']}"
         lines.append(head)
         for t in r["tasks"]:
             line = (f"  task {t['task_id']} status={t['status']} pane={t['pane']} merge={t['merge']} "
@@ -7631,10 +7789,10 @@ def _take_relay(ns) -> int:
     return 0
 
 
-def _relay_instructions(digest, text) -> list:
+def _relay_instructions(digest, text, what="the relay") -> list:
     return [f"draft {digest}", text,
             "Ask the owner with AskUserQuestion: put the text above in the question body, "
-            f"one option `Post the relay (draft {digest})` and one option `Skip (skip draft {digest})`. "
+            f"one option `Post {what} (draft {digest})` and one option `Skip (skip draft {digest})`. "
             "Then rerun the identical command."]
 
 
@@ -7701,6 +7859,57 @@ def _ceo_relay(ns, root) -> int:
     return 0
 
 
+def scope_full_digest(slug, mark, fence) -> str:
+    blob = json.dumps({"fleet_scope": slug, "mark": mark, "fence": fence}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _ceo_scope(ns, root) -> int:
+    """Owner-approved write of fleet-scope.json; the draft gate matches _ceo_relay."""
+    slug = ns.repo_slug
+    want = "out" if ns.out else "in"
+    if not fleet_repo_ok(root, slug):
+        print(f"scope: {slug} not-a-repo")
+        return 1
+    rd = Path(root) / slug
+    lease, fence = owner_snapshot(rd, time.time())
+    if repo_scope(rd, fence) == want:
+        print(f"scope: {slug} already-{want}")
+        return 0
+    if want == "out":
+        if lease == "live":
+            print(f"scope: {slug} live-lease")
+            return 1
+        if fence == INVALID:
+            print(f"scope: {slug} unreadable-lease")
+            return 1
+    mark_fence = None if want == "in" or fence == ABSENT else fence
+    full = scope_full_digest(slug, want, mark_fence)
+    digest = full[:8]
+    import pr_post_guard as ppg
+    sid = ppg.shim_session_id()
+    if not sid:
+        print("scope: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
+        return 1
+    gate = ppg.gate_dir()
+    if want == "out":
+        shown = f"Mark repository {slug} out of scope in fleet-status (lease fence {'none' if mark_fence is None else mark_fence})"
+    else:
+        shown = f"Mark repository {slug} back in scope in fleet-status"
+    import ceo_guard
+    if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
+        ppg.register_draft(gate, sid, digest, [full], shown, time.time())
+        print("\n".join(_relay_instructions(digest, shown, "the scope mark")))
+        if ppg.draft_path(gate, sid, digest, "spent").exists():
+            print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")
+        print(f"scope: {slug} not-approved draft={digest}")
+        return 3
+    write_json_atomic(rd / FLEET_SCOPE_FILE, {"v": 1, "out": want == "out", "fence": mark_fence,
+                                              "ts": now_iso(), "session": sid, "draft": digest})
+    print(f"scope: {slug} {want}")
+    return 0
+
+
 def _ceo_slug(value):
     if not valid_repo_slug(value):
         raise argparse.ArgumentTypeError("invalid repo-slug")
@@ -7721,10 +7930,17 @@ def _ceo_main(argv) -> int:
     scope = cr.add_mutually_exclusive_group()
     scope.add_argument("--task", default=None)
     scope.add_argument("--ask", default=None)
+    cs = sub.add_parser("ceo-scope", allow_abbrev=False)
+    cs.add_argument("--repo-slug", type=_ceo_slug, required=True)
+    flag = cs.add_mutually_exclusive_group(required=True)
+    flag.add_argument("--out", action="store_true")
+    flag.add_argument("--in", dest="inside", action="store_true")
     ns = ap.parse_args(argv)
     root = state_root()
     if ns.cmd == "ceo-relay":
         return _ceo_relay(ns, root)
+    if ns.cmd == "ceo-scope":
+        return _ceo_scope(ns, root)
     if ns.cmd == "fleet-status":
         report = fleet_report(root, time.time())
         print(json.dumps(report, separators=(",", ":")) if ns.json else fleet_text(report))
@@ -7749,7 +7965,7 @@ def _ceo_main(argv) -> int:
 
 def _main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
-    if args and args[0] in ("fleet-status", "ceo-notice", "ceo-relay"):
+    if args and args[0] in ("fleet-status", "ceo-notice", "ceo-relay", "ceo-scope"):
         return _ceo_main(args)
 
     ap = argparse.ArgumentParser()
@@ -7788,12 +8004,14 @@ def _main(argv=None) -> int:
     ru.add_argument("--workspace", required=True)
     ru.add_argument("--pane-id", required=True)
     ru.add_argument("--json", required=True)
+    ru.add_argument("--personal", action="store_true")
     us = sub.add_parser("usage-status")
     us.add_argument("--repo-path", required=True)
     us.add_argument("--runtime", choices=("claude",), default="claude")
     us.add_argument("--session", required=True)
     us.add_argument("--workspace", default=None)
     us.add_argument("--pane-id", default=None)
+    us.add_argument("--personal", action="store_true")
     cm = sub.add_parser("capture-message")
     cm.add_argument("--repo-path", required=True)
     cm.add_argument("--session", required=True)
@@ -7963,6 +8181,7 @@ def _main(argv=None) -> int:
     ck.add_argument("--agents-json", default=None)
     ck.add_argument("--workspaces-json", default=None)
     ck.add_argument("--all", action="store_true")
+    add("close-outgoing", fenced=True)
     nx = add("next", "--session", "--fence")
     nx.add_argument("--messaging-socket", default=None)
     nx.add_argument("--agents-json", default=None)
@@ -8076,10 +8295,8 @@ def _main(argv=None) -> int:
     if ns.cmd == "adopt-rollover":
         return _adopt_rollover(ns)
     if ns.cmd == "record-usage":
-        ns.personal = False
         return _record_usage(ns)
     if ns.cmd == "usage-status":
-        ns.personal = False
         return _usage_status(ns)
     if ns.cmd == "decisions":
         return _decisions(ns)
@@ -8164,6 +8381,8 @@ def _main(argv=None) -> int:
         )
     if ns.cmd == "rollover":
         return _rollover(ns)
+    if ns.cmd == "close-outgoing":
+        return _close_outgoing(ns)
     if ns.cmd == "append-lessons":
         _require(valid_repo_slug(ns.repo_slug), "invalid repo-slug")
         _require(valid_task_id(ns.task_id), "invalid task-id")
@@ -10094,6 +10313,10 @@ def _main(argv=None) -> int:
                 extra = "  next: read references/review-dispatch-details.md (Review deadline bound)"
             elif line.startswith("rollover-due "):
                 extra = "  next: read SKILL.md section 1a"
+            elif line.startswith("rollover-outgoing "):
+                extra = "  next: run " + _command(Path(__file__).resolve(), "close-outgoing",
+                                                  "--repo-slug", ns.repo_slug, "--session",
+                                                  ns.session, "--fence", ns.fence)
             elif line.startswith("relay "):
                 extra = "  next: run " + _command(Path(__file__).resolve(), "take-relay", "--repo-slug",
                                                   ns.repo_slug, "--session", ns.session, "--fence",

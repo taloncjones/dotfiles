@@ -2146,7 +2146,289 @@ $CORE decisions --repo-path "$W" | grep -q 'repo: personal note \['
 test -z "$(env -u WORKFLOW_PERSONAL_ACCOUNT $CORE decisions --repo-path "$W")"
 SH
 
-rm -f "$WRITE_MARKER" "$HANDOVER_STUB"
+# Scripted herdr for the outgoing-pane backup close. Logs every call to
+# $FX/herdr.log. State lives in files the check writes: agent.json (absent =
+# agent_not_found), pane.present, procinfo.json, on-exit (run on /exit).
+OUTGOING_STUB="$TMPDIR/rollover-outgoing-stub.$$"
+cat > "$OUTGOING_STUB" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FX/herdr.log"
+notfound() { printf '{"id":"x","error":{"code":"%s"}}\n' "$1" >&2; exit 1; }
+case "$1 $2" in
+  "agent get")
+    [ -e "$FX/agent.json" ] && cat "$FX/agent.json" || notfound agent_not_found ;;
+  "pane get")
+    [ -e "$FX/pane.present" ] && printf '{"id":"x","result":{"type":"pane_info"}}\n' || notfound pane_not_found ;;
+  "pane process-info")
+    [ -e "$FX/hide-log" ] && chmod 000 "$(cat "$FX/hide-log")"
+    cat "$FX/procinfo.json" ;;
+  "agent prompt")
+    [ -e "$FX/on-exit" ] && sh "$FX/on-exit"
+    printf '{"id":"x","result":{"type":"agent_prompted"}}\n' ;;
+  "pane close")
+    rm -f "$FX/pane.present"
+    printf '{"id":"x","result":{"type":"ok"}}\n' ;;
+  *) printf '{"id":"x","result":{"type":"ok"}}\n' ;;
+esac
+STUB
+chmod +x "$OUTGOING_STUB"
+export OUTGOING_STUB
+
+# Sourced by each outgoing check: a real handover (S1 in pane w9:p1 hands to S2
+# in pane w9:p2), a herdr stub, and writers for the stub's state.
+OUTGOING_SEED="$TMPDIR/rollover-outgoing-seed.$$.sh"
+cat > "$OUTGOING_SEED" <<'SEED'
+cp "$OUTGOING_STUB" "$FX/bin/herdr"
+S1=11111111-1111-4111-8111-111111111111; S2=22222222-2222-4222-8222-222222222222
+sleep 60 & OLD=$!
+F1=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" \
+    --session $S1 --host h --pid $OLD --messaging-socket /tmp/cc-socks/$OLD.sock)
+RD=$(dirname "$(find "$FX" -path "$FX/coord" -prune -o -name owner.json -print | head -1)")
+python3 "$WRITE_MARKER" "$RD/rollover-pending.json" "$T" w9:p2 $S1 "$F1" 60
+touch "$FX/pane.present"
+echo '{"id":"x","result":{"type":"agent_info","agent":{"pane_id":"w9:p1","agent_status":"working"}}}' > "$FX/agent.json"
+PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p2 HERDR_ROLLOVER_TOKEN=$T $CORE adopt-rollover \
+    --repo-path "$FX_REPO" --session $S2 --messaging-socket /tmp/cc-socks/$$.sock > "$FX/info"
+F2=$((F1 + 1))
+LOG="$RD/rollover.jsonl"
+cp "$FX/herdr.log" "$FX/probe.log"; : > "$FX/herdr.log"
+START=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/claude/hooks"); import herdr_coordination as c; print(c.process_start_id(int(sys.argv[2])))' "$REPO_ROOT" "$OLD")
+# The lease records no start id for the sleeper; pin the proven one on the adopted line.
+python3 - "$LOG" "$START" <<'PY'
+import json, sys
+path, start = sys.argv[1:3]
+lines = [json.loads(l) for l in open(path) if l.strip()]
+for rec in lines:
+    if rec.get("event") == "adopted":
+        rec["from_pid_start"] = start
+open(path, "w").write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in lines))
+PY
+agent() { echo '{"id":"x","result":{"type":"agent_info","agent":{"pane_id":"w9:p1","agent_status":"'"$1"'"}}}' > "$FX/agent.json"; }
+proc_claude() { echo '{"id":"x","result":{"type":"process_info","process_info":{"shell_pid":99,"foreground_processes":[{"pid":'"$OLD"',"argv0":"claude"}]}}}' > "$FX/procinfo.json"; }
+proc_shell() { echo '{"id":"x","result":{"type":"process_info","process_info":{"shell_pid":99,"foreground_processes":[{"pid":99,"argv0":"zsh"}]}}}' > "$FX/procinfo.json"; }
+close_out() { PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p2 $CORE close-outgoing --repo-path "$FX_REPO" --runtime claude \
+    --repo-slug "$FX_SLUG" --session $S2 --fence "$F2"; }
+results() { python3 -c '
+import json, sys
+for l in open(sys.argv[1]):
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("event") == "outgoing": print(r["result"])' "$LOG"; }
+SEED
+export OUTGOING_SEED
+
+check "outgoing: adopted line records the outgoing pane, pid and start" <<'SH'
+. "$OUTGOING_SEED"
+kill $OLD
+python3 - "$LOG" "$OLD" "$START" <<'PY'
+import json, sys
+path, old, start = sys.argv[1:4]
+adopted = [json.loads(l) for l in open(path) if '"adopted"' in l][-1]
+assert adopted["from_pane"] == "w9:p1", adopted
+assert adopted["from_pid"] == int(old), adopted
+assert adopted["from_pid_start"] == start, adopted
+assert adopted["pane"] == "w9:p2", adopted
+PY
+SH
+
+check "outgoing: rollover block reports a working outgoing pane as left open" <<'SH'
+. "$OUTGOING_SEED"
+kill $OLD
+grep -qxF 'outgoing: pane w9:p1 left open (agent working); check-in offers close-outgoing once it is idle' "$FX/info"
+grep -q '^\[INFO\] herdr director rollover' "$FX/info"
+grep -qx 'agent get w9:p1' "$FX/probe.log"
+! grep -q 'agent prompt\|send-keys\|pane close' "$FX/probe.log"
+SH
+
+check "outgoing: rollover block survives a herdr probe failure" <<'SH'
+. "$OUTGOING_SEED"
+kill $OLD
+# A second handover with a herdr that errors on every call.
+printf '#!/bin/sh\necho boom >&2\nexit 7\n' > "$FX/bin/herdr"
+python3 "$WRITE_MARKER" "$RD/rollover-pending.json" "$T" w9:p3 $S2 "$F2" 60
+sleep 60 & NEW=$!
+python3 - "$RD" "$NEW" <<'PY'
+# The lease holder must be the session named in the marker; re-point its pid at a live process.
+import json, sys
+path = sys.argv[1] + "/owner.json"
+lease = json.load(open(path))
+lease["pid"] = int(sys.argv[2])
+json.dump(lease, open(path, "w"))
+PY
+rc=0
+out=$(PATH="$FX/bin:$PATH" HERDR_PANE_ID=w9:p3 HERDR_ROLLOVER_TOKEN=$T $CORE adopt-rollover \
+    --repo-path "$FX_REPO" --session 33333333-3333-4333-8333-333333333333 \
+    --messaging-socket /tmp/cc-socks/$$.sock) || rc=$?
+kill $NEW
+test "$rc" = 0 || { echo "rc=$rc out=$out"; exit 1; }
+printf '%s\n' "$out" | grep -q '^\[INFO\] herdr director rollover'
+printf '%s\n' "$out" | grep -qxF 'outgoing: pane w9:p1 not checked (herdr error)'
+SH
+
+check "outgoing: close-outgoing exits an idle outgoing agent, closes its pane and reports it" <<'SH'
+. "$OUTGOING_SEED"
+agent idle; proc_claude
+cat > "$FX/on-exit" <<EOF
+rm -f "$FX/agent.json"
+cat > "$FX/procinfo.json" <<'JSON'
+{"id":"x","result":{"type":"process_info","process_info":{"shell_pid":99,"foreground_processes":[{"pid":99,"argv0":"zsh"}]}}}
+JSON
+EOF
+printf '{"v":2,"event":"torn' >> "$LOG"
+out=$(close_out)
+kill $OLD
+test "$out" = "outgoing: closed pane w9:p1 (agent idle)" || { echo "$out"; exit 1; }
+test "$(results | tr '\n' ' ')" = "exiting closed "
+grep -qx 'agent prompt w9:p1 /exit --wait --timeout 10000' "$FX/herdr.log"
+test "$(grep -n 'agent prompt w9:p1' "$FX/herdr.log" | cut -d: -f1)" -lt "$(grep -n 'pane close w9:p1' "$FX/herdr.log" | cut -d: -f1)"
+: > "$FX/herdr.log"
+out2=$(close_out)
+test "$out2" = "outgoing: none"
+test ! -s "$FX/herdr.log"
+SH
+
+check "outgoing: close-outgoing leaves a working outgoing agent's pane open" <<'SH'
+. "$OUTGOING_SEED"
+agent working; proc_claude
+out=$(close_out)
+kill $OLD
+test "$out" = "outgoing: pane w9:p1 left open (working)" || { echo "$out"; exit 1; }
+! grep -q 'agent prompt\|send-keys\|pane close' "$FX/herdr.log"
+test "$(results)" = "working"
+SH
+
+check "outgoing: close-outgoing refuses a stale fence, an adoption the lease does not name and a handover without a pane" <<'SH'
+. "$OUTGOING_SEED"
+agent idle; proc_claude
+rc=0
+out=$(PATH="$FX/bin:$PATH" $CORE close-outgoing --repo-path "$FX_REPO" --runtime claude \
+    --repo-slug "$FX_SLUG" --session $S2 --fence 999) || rc=$?
+test "$rc" = 1 && test "$out" = "owner: stale-fence"
+test ! -s "$FX/herdr.log"
+# An adoption naming another session, as after an unrelated claim raised the fence.
+python3 - "$LOG" <<'PY'
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+adopted = [r for r in lines if r["event"] == "adopted"][-1]
+other = dict(adopted, session="33333333-3333-4333-8333-333333333333", fence=adopted["fence"] + 5,
+             handover="other")
+open(sys.argv[1], "a").write(json.dumps(other, separators=(",", ":")) + "\n")
+PY
+test "$(close_out)" = "outgoing: none"
+test ! -s "$FX/herdr.log"
+# The lease's own adoption (S2, its fence, its handover) loses only from_pane;
+# the foreign line is dropped so the missing pane is the sole cause of the refusal.
+python3 - "$LOG" "$S2" <<'PY'
+import json, sys
+path, s2 = sys.argv[1:3]
+lines = [json.loads(l) for l in open(path) if l.strip()]
+lines = [r for r in lines if r.get("handover") != "other"]
+own = [r for r in lines if r.get("event") == "adopted" and r.get("session") == s2]
+assert len(own) == 1 and "from_pane" in own[0], own
+del own[0]["from_pane"]
+open(path, "w").write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in lines))
+PY
+kill $OLD
+test "$(close_out)" = "outgoing: none"
+test ! -s "$FX/herdr.log"
+SH
+
+check "outgoing: a pending exit survives retry results and ends in a closed shell" <<'SH'
+. "$OUTGOING_SEED"
+HID=$(python3 -c 'import json,sys; print([json.loads(l) for l in open(sys.argv[1]) if "adopted" in l][-1]["handover"])' "$LOG")
+for r in exiting exit-incomplete; do
+    printf '{"v":2,"event":"outgoing","handover":"%s","pane":"w9:p1","result":"%s","attempt":"a1"}\n' "$HID" "$r" >> "$LOG"
+done
+agent idle; proc_claude
+# The agent is back and the identity fails: it takes the gated path and never gets /exit.
+python3 - "$FX/procinfo.json" <<'PY'
+import json, sys
+json.dump({"id": "x", "result": {"type": "process_info", "process_info": {
+    "shell_pid": 99, "foreground_processes": [{"pid": 12345, "argv0": "claude"}]}}}, open(sys.argv[1], "w"))
+PY
+out=$(close_out)
+test "$out" = "outgoing: pane w9:p1 left open (not-outgoing)" || { echo "$out"; exit 1; }
+! grep -q 'agent prompt' "$FX/herdr.log"
+# A fresh pending handover whose agent exited: check-in keeps offering, the next run closes the shell.
+python3 - "$LOG" <<'PY'
+import sys
+path = sys.argv[1]
+keep = [l for l in open(path) if '"not-outgoing"' not in l]
+open(path, "w").writelines(keep)
+PY
+rm -f "$FX/agent.json"; proc_shell
+echo '{"result":{"agents":[]}}' > "$FX/agents.json"; echo '{"result":{"workspaces":[]}}' > "$FX/ws.json"
+PATH="$FX/bin:$PATH" $CORE checkin --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" \
+    --session $S2 --fence "$F2" --agents-json "$FX/agents.json" --workspaces-json "$FX/ws.json" > "$FX/ck"
+grep -qxF 'rollover-outgoing pane=w9:p1 agent=exiting' "$FX/ck"
+: > "$FX/herdr.log"
+out=$(close_out)
+kill $OLD
+test "$out" = "outgoing: closed pane w9:p1 (agent idle)" || { echo "$out"; exit 1; }
+grep -qx 'pane close w9:p1' "$FX/herdr.log"
+! grep -q 'agent prompt' "$FX/herdr.log"
+SH
+
+check "outgoing: close-outgoing records manual after the third retryable result" <<'SH'
+. "$OUTGOING_SEED"
+agent working; proc_claude
+test "$(close_out)" = "outgoing: pane w9:p1 left open (working)"
+test "$(close_out)" = "outgoing: pane w9:p1 left open (working)"
+out=$(close_out)
+test "$out" = "outgoing: pane w9:p1 left open (working); close it by hand after 3 attempts" || { echo "$out"; exit 1; }
+test "$(results | tr '\n' ' ')" = "working working manual "
+test "$(close_out)" = "outgoing: none"
+kill $OLD
+SH
+
+check "outgoing: check-in offers close-outgoing only while the outgoing agent is idle or an exit is pending" <<'SH'
+. "$OUTGOING_SEED"
+kill $OLD
+ck() { PATH="$FX/bin:$PATH" $CORE next --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" \
+    --session $S2 --fence "$F2" --agents-json "$FX/agents.json" --workspaces-json "$FX/ws.json"; }
+echo '{"result":{"workspaces":[]}}' > "$FX/ws.json"
+poll() { echo '{"result":{"agents":[{"workspace_id":"w9","pane_id":"w9:p1","agent_status":"'"$1"'"}]}}' > "$FX/agents.json"; }
+poll idle
+ck > "$FX/ck"
+grep -qxF 'rollover-outgoing pane=w9:p1 agent=idle' "$FX/ck"
+grep -qF "  next: run python3 " "$FX/ck"
+grep -q "close-outgoing --repo-slug $FX_SLUG --session $S2 --fence $F2" "$FX/ck"
+grep -qxF 'changed: yes' "$FX/ck"
+poll working
+ck > "$FX/ck"; ! grep -q rollover-outgoing "$FX/ck"
+echo '{"result":{"agents":[]}}' > "$FX/agents.json"
+ck > "$FX/ck"; ! grep -q rollover-outgoing "$FX/ck"
+HID=$(python3 -c 'import json,sys; print([json.loads(l) for l in open(sys.argv[1]) if "adopted" in l][-1]["handover"])' "$LOG")
+printf '{"v":2,"event":"outgoing","handover":"%s","pane":"w9:p1","result":"exiting","attempt":"a1"}\n' "$HID" >> "$LOG"
+ck > "$FX/ck"; grep -qxF 'rollover-outgoing pane=w9:p1 agent=exiting' "$FX/ck"
+printf '{"v":2,"event":"outgoing","handover":"%s","pane":"w9:p1","result":"closed"}\n' "$HID" >> "$LOG"
+poll idle
+ck > "$FX/ck"; ! grep -q rollover-outgoing "$FX/ck"
+SH
+
+check "docs: rollover references document the outgoing pane backup close" <<'SH'
+R=$REPO_ROOT/claude/skills/herdr-orchestration/references
+for w in close-outgoing rollover-outgoing 'outgoing:' manual; do grep -qF -- "$w" "$R/rollover.md"; done
+for w in from_pane from_pid from_pid_start outgoing attempt; do grep -qF -- "$w" "$R/state-layout.md"; done
+grep -qF rollover-outgoing "$REPO_ROOT/claude/skills/herdr-orchestration/SKILL.md"
+SH
+
+check "outgoing: close-outgoing sends no /exit when its exiting record cannot be read back" <<'SH'
+. "$OUTGOING_SEED"
+agent idle; proc_claude
+# The stub makes the log unreadable once the identity probe has run, so the
+# exiting line cannot be written or read back.
+printf '%s' "$LOG" > "$FX/hide-log"
+out=$(close_out)
+chmod 600 "$LOG"
+kill $OLD
+test "$out" = "outgoing: pane w9:p1 left open (error)" || { echo "$out"; exit 1; }
+! grep -q 'agent prompt' "$FX/herdr.log"
+SH
+
+rm -f "$WRITE_MARKER" "$HANDOVER_STUB" "$OUTGOING_STUB" "$OUTGOING_SEED"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

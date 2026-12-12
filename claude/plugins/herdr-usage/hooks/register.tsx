@@ -33,6 +33,7 @@ async function verbArgv($: Dollar, verb: string, isRecord: boolean): Promise<str
   const pane = await $.env.get('HERDR_PANE_ID')
   if (workspace && pane) argv.push('--workspace', workspace, '--pane-id', pane)
   else if (isRecord) return null
+  if ((await $.env.get('HERDR_PERSONAL')) === '1') argv.push('--personal')
   return argv
 }
 

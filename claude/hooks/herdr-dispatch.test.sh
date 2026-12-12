@@ -8013,6 +8013,307 @@ def test_failed_pane_prep_reserves_no_row_over_late_done():
 
 
 
+OUT_ADOPTED = {"handover": "h1", "from_pane": "w9:p1", "from_pid": 4242, "from_pid_start": "ps:S"}
+
+
+def out_agent(status="idle", pane="w9:p1"):
+    return {"type": "agent_info", "agent": {"pane_id": pane, "agent_status": status}}
+
+
+def out_proc(*pids, shell=99):
+    fg = [{"pid": pid, "argv0": "claude" if pid != shell else "zsh"} for pid in pids]
+    return {"type": "process_info", "process_info": {"shell_pid": shell, "foreground_processes": fg}}
+
+
+class OutScript:
+    """Scripted _run_herdr: replies per (verb, noun); the last reply repeats; an
+    Exception reply is raised as a DispatchError. Records every call."""
+
+    def __init__(self, table):
+        self.table, self.calls = table, []
+
+    def __call__(self, herdr_cli, argv, env=None, timeout_secs=10, json_result=True):
+        self.calls.append(list(argv))
+        replies = self.table[tuple(argv[:2])]
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        if isinstance(reply, str) and reply.startswith("!"):
+            raise herdr_dispatch.DispatchError(f"Herdr {argv[0]} {argv[1]} did not report success: {reply[1:]}")
+        return reply
+
+    def verbs(self):
+        return [tuple(c[:2]) for c in self.calls]
+
+
+@contextlib.contextmanager
+def out_patched(script, authority=None, start="ps:S"):
+    saved = (herdr_dispatch._run_herdr, core.outgoing_authority, core.coordination.process_start_id,
+             herdr_dispatch._await_pane_idle)
+    herdr_dispatch._run_herdr = script
+    if authority is not None:
+        def core_authority(rd, session, fence, act=None, authority=authority):
+            verdict, info = authority(rd, session, fence)
+            if verdict == "ok" and act is not None:
+                info = dict(info, acted=act(info))
+            return verdict, info
+        core.outgoing_authority = core_authority
+    core.coordination.process_start_id = lambda pid: start
+    try:
+        yield
+    finally:
+        (herdr_dispatch._run_herdr, core.outgoing_authority,
+         core.coordination.process_start_id, herdr_dispatch._await_pane_idle) = saved
+
+
+def out_ok(lease_pid=7):
+    return lambda rd, session, fence: ("ok", {"adopted": OUT_ADOPTED, "outgoing": [], "lease_pid": lease_pid})
+
+
+def test_row_agent_a_pane_addressed_row_matches_by_pane_id_without_a_herdr_name():
+    row = {"agent": "w9:p1", "pane_id": "w9:p1"}
+    with out_patched(OutScript({("agent", "get"): [out_agent()]})):
+        found, record = herdr_dispatch._row_agent("herdr", row, {})
+    assert found == "present" and record["pane_id"] == "w9:p1", (found, record)
+    with out_patched(OutScript({("agent", "get"): [out_agent(pane="w9:p7")]})):
+        assert herdr_dispatch._row_agent("herdr", row, {})[0] == "gone"
+    named = {"agent": "R", "pane_id": "w9:p1"}
+    with out_patched(OutScript({("agent", "get"): [out_agent()]})):
+        assert herdr_dispatch._row_agent("herdr", named, {})[0] == "unknown"
+
+
+def test_outgoing_state_ready_only_for_an_idle_claude_with_the_recorded_pid_and_start():
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)]}
+    with out_patched(OutScript(table)):
+        state = herdr_dispatch.outgoing_state("herdr", "w9:p1", OUT_ADOPTED, 7, "w9:p2", {})
+    assert state == "ready", state
+    table = {("agent", "get"): [out_agent("done")], ("pane", "process-info"): [out_proc(4242)]}
+    with out_patched(OutScript(table)):
+        assert herdr_dispatch.outgoing_state("herdr", "w9:p1", OUT_ADOPTED, 7, "w9:p2", {}) == "ready"
+
+
+def test_outgoing_state_refuses_the_own_pane_a_lease_holder_pid_a_pid_mismatch_and_a_start_mismatch():
+    script = OutScript({})
+    with out_patched(script):
+        assert herdr_dispatch.outgoing_state("herdr", "w9:p2", OUT_ADOPTED, 7, "w9:p2", {}) == "lease-holder"
+    assert script.calls == [], script.calls
+    base = {("agent", "get"): [out_agent("idle")]}
+    for procs, start, want in (
+        ([7, 4242], "ps:S", "lease-holder"),
+        ([5555], "ps:S", "not-outgoing"),
+        ([4242], "ps:OTHER", "not-outgoing"),
+    ):
+        with out_patched(OutScript({**base, ("pane", "process-info"): [out_proc(*procs)]}), start=start):
+            got = herdr_dispatch.outgoing_state("herdr", "w9:p1", OUT_ADOPTED, 7, "w9:p2", {})
+        assert got == want, (procs, start, got)
+    nulls = dict(OUT_ADOPTED, from_pid_start=None)
+    with out_patched(OutScript({**base, ("pane", "process-info"): [out_proc(4242)]})):
+        assert herdr_dispatch.outgoing_state("herdr", "w9:p1", nulls, 7, "w9:p2", {}) == "not-outgoing"
+
+
+def test_outgoing_state_reports_gone_no_agent_unknown_inspection_and_a_working_agent():
+    cases = (
+        ({("agent", "get"): ["!agent_not_found"], ("pane", "get"): ["!pane_not_found"]}, "gone"),
+        ({("agent", "get"): ["!agent_not_found"], ("pane", "get"): [{"type": "pane_info"}]}, "no-agent"),
+        ({("agent", "get"): ["!agent_not_found"], ("pane", "get"): ["!internal"]}, "error"),
+        ({("agent", "get"): ["!internal"]}, "error"),
+        ({("agent", "get"): [out_agent("working")]}, "working"),
+        ({("agent", "get"): [out_agent("blocked")]}, "blocked"),
+        ({("agent", "get"): [out_agent("weird")]}, "unknown"),
+        ({("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [{"type": "process_info"}]}, "error"),
+    )
+    for table, want in cases:
+        with out_patched(OutScript(table)):
+            got = herdr_dispatch.outgoing_state("herdr", "w9:p1", OUT_ADOPTED, 7, "w9:p2", {})
+        assert got == want, (table, got)
+
+
+def test_close_shell_pane_busy_gone_and_changed_keep_the_pane_only_a_fresh_idle_shell_closes():
+    shell = out_proc(99)
+    gone = "!agent_not_found"
+    def run(table, authority):
+        script = OutScript(table)
+        with out_patched(script, authority=authority):
+            return herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {}), script
+    ok = out_ok()
+    got, script = run({("agent", "get"): [out_agent()]}, ok)
+    assert got == "busy" and ("pane", "close") not in script.verbs(), got
+    got, script = run({("agent", "get"): [gone], ("pane", "get"): ["!pane_not_found"]}, ok)
+    assert got == "gone" and ("pane", "close") not in script.verbs(), got
+    got, script = run({("agent", "get"): [gone], ("pane", "get"): [{"type": "pane_info"}],
+                       ("pane", "process-info"): [out_proc(99, 4242)]}, ok)
+    assert got == "busy" and ("pane", "close") not in script.verbs(), got
+    got, script = run({("agent", "get"): [gone, out_agent()], ("pane", "get"): [{"type": "pane_info"}],
+                       ("pane", "process-info"): [shell]}, ok)
+    assert got == "changed" and ("pane", "close") not in script.verbs(), got
+    got, script = run({("agent", "get"): [gone], ("pane", "get"): [{"type": "pane_info"}],
+                       ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}, ok)
+    assert got == "closed" and script.calls[-1] == ["pane", "close", "w9:p1"], (got, script.calls)
+
+
+def test_outgoing_helpers_a_herdr_error_returns_error_and_never_raises():
+    boom = {("agent", "get"): ["!internal"], ("pane", "get"): ["!internal"],
+            ("pane", "process-info"): ["!internal"], ("pane", "close"): ["!internal"]}
+    with out_patched(OutScript(boom), authority=out_ok()):
+        assert herdr_dispatch.outgoing_identity("herdr", "w9:p1", OUT_ADOPTED, 7, {}) == "error"
+        assert herdr_dispatch.outgoing_state("herdr", "w9:p1", OUT_ADOPTED, 7, "w9:p2", {}) == "error"
+        assert herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {}) == "busy"
+    shell_gone = {("agent", "get"): ["!agent_not_found"], ("pane", "get"): ["!internal"]}
+    with out_patched(OutScript(shell_gone), authority=out_ok()):
+        assert herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {}) == "error"
+    with out_patched(OutScript({("pane", "process-info"): [{"type": "process_info", "process_info": 5}]})):
+        assert herdr_dispatch.outgoing_identity("herdr", "w9:p1", OUT_ADOPTED, 7, {}) == "error"
+
+
+def idle_exit_table(menu):
+    return {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+            ("agent", "prompt"): [{"type": "agent_prompted"}],
+            ("pane", "read"): [menu], ("agent", "send-keys"): [{"type": "ok"}]}
+
+
+def test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_changes():
+    menu = "Background tasks are still running\n1. Exit anyway\n2. Stay"
+    appended = []
+    saved = core.append_rollover_event
+    core.append_rollover_event = lambda rd, **f: appended.append(f)
+    try:
+        for flip in ("lease", "identity"):
+            calls = {"n": 0}
+            def authority(rd, session, fence, flip=flip):
+                calls["n"] += 1
+                if flip == "lease" and calls["n"] >= 3:
+                    return "stale", None
+                info = {"adopted": OUT_ADOPTED, "lease_pid": 7,
+                        "outgoing": [{"result": "exiting", "attempt": appended[-1].get("attempt")}] if appended else []}
+                return "ok", info
+            table = idle_exit_table(menu)
+            if flip == "identity":
+                # The first two process-info calls prove the process (state, pre-/exit); the pre-keys gate sees it gone.
+                table[("pane", "process-info")] = [out_proc(4242), out_proc(4242), out_proc(5555)]
+            appended.clear()
+            script = OutScript(table)
+            with out_patched(script, authority=authority):
+                line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+            assert ("agent", "send-keys") not in script.verbs(), (flip, script.calls)
+            assert ("pane", "close") not in script.verbs(), (flip, script.calls)
+            assert line == ("owner: stale-fence" if flip == "lease"
+                            else "outgoing: pane w9:p1 left open (exit-incomplete)"), (flip, line)
+    finally:
+        core.append_rollover_event = saved
+
+
+def test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait():
+    appended = []
+    saved = core.append_rollover_event
+    core.append_rollover_event = lambda rd, **f: appended.append(f)
+    gone = "!agent_not_found"
+    table = {("agent", "get"): [out_agent("idle"), out_agent("idle"), gone],
+             ("pane", "process-info"): [out_proc(4242), out_proc(4242), out_proc(99)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}], ("pane", "get"): [{"type": "pane_info"}],
+             ("pane", "close"): [{"type": "ok"}]}
+    state = {"idle_waited": False}
+    def authority(rd, session, fence):
+        if state["idle_waited"]:
+            return "stale", None
+        outgoing = [{"result": "exiting", "attempt": appended[-1]["attempt"]}] if appended else []
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    script = OutScript(table)
+    try:
+        with out_patched(script, authority=authority):
+            real_await = herdr_dispatch._await_pane_idle
+            def await_idle(*a, **k):
+                result = real_await(*a, **k)
+                state["idle_waited"] = True
+                return result
+            herdr_dispatch._await_pane_idle = await_idle
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    assert line == "owner: stale-fence", line
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert [f["result"] for f in appended] == ["exiting"], appended
+
+
+def test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append():
+    appended = []
+    saved = core.append_rollover_event
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}]}
+    script = OutScript(table)
+    def append(rd, **fields):
+        appended.append(fields)
+        # A new occupant takes the pane while the exiting record is written.
+        table[("pane", "process-info")] = [out_proc(5555)]
+    def authority(rd, session, fence):
+        outgoing = [{"result": "exiting", "attempt": appended[-1]["attempt"]}] if appended else []
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    core.append_rollover_event = append
+    try:
+        with out_patched(script, authority=authority):
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    assert ("agent", "prompt") not in script.verbs(), script.calls
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert line == "outgoing: pane w9:p1 left open (not-outgoing)", line
+
+
+def test_close_shell_pane_stops_on_a_stale_fence_before_any_close():
+    shell = out_proc(99)
+    gone = "!agent_not_found"
+    table = {("agent", "get"): [gone], ("pane", "get"): [{"type": "pane_info"}],
+             ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}
+    script = OutScript(table)
+    def authority(rd, session, fence):
+        # The lease moved while earlier probes ran.
+        if script.verbs().count(("agent", "get")) >= 1:
+            return "stale", None
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": []}
+    with out_patched(script, authority=authority):
+        got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
+    assert got == "stale", got
+    assert ("pane", "close") not in script.verbs(), script.calls
+
+
+def test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock():
+    shell = out_proc(99)
+    table = {("agent", "get"): ["!agent_not_found"], ("pane", "get"): [{"type": "pane_info"}],
+             ("pane", "process-info"): [shell], ("pane", "close"): [{"type": "ok"}]}
+    script = OutScript(table)
+    def authority(rd, session, fence):
+        # A replacement agent starts in the pane while the owner lock is awaited.
+        table[("agent", "get")] = [out_agent("working")]
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": []}
+    with out_patched(script, authority=authority):
+        got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
+    assert got == "changed", got
+    assert ("pane", "close") not in script.verbs(), script.calls
+
+
+def test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait():
+    appended = []
+    saved = core.append_rollover_event
+    core.append_rollover_event = lambda rd, **f: appended.append(f)
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}]}
+    script = OutScript(table)
+    calls = {"n": 0}
+    def authority(rd, session, fence):
+        calls["n"] += 1
+        # A human gives the outgoing agent work while the lock is awaited.
+        if len(appended) == 1:
+            table[("agent", "get")] = [out_agent("working")]
+        outgoing = [{"result": "exiting", "attempt": appended[-1]["attempt"]}] if appended else []
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    try:
+        with out_patched(script, authority=authority):
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    assert ("agent", "prompt") not in script.verbs(), script.calls
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert line == "outgoing: pane w9:p1 left open (working)", line
+
+
+
 for name, test in (
     ("reprompt targets the named launch and records in place", test_reprompt_targets_named_launch_and_records_in_place),
     ("reprompt rejects a wrong task context", test_reprompt_rejects_wrong_task_context),
@@ -8319,6 +8620,30 @@ for name, test in (
      test_launch_proceeds_over_prior_or_superseded_done_record),
     ("a failed pane prep reserves no row over a late done record",
      test_failed_pane_prep_reserves_no_row_over_late_done),
+    ("row agent: a pane-addressed row matches by pane id without a herdr name",
+     test_row_agent_a_pane_addressed_row_matches_by_pane_id_without_a_herdr_name),
+    ("outgoing state: ready only for an idle claude with the recorded pid and start",
+     test_outgoing_state_ready_only_for_an_idle_claude_with_the_recorded_pid_and_start),
+    ("outgoing state: refuses the own pane, a lease-holder pid, a pid mismatch and a start mismatch",
+     test_outgoing_state_refuses_the_own_pane_a_lease_holder_pid_a_pid_mismatch_and_a_start_mismatch),
+    ("outgoing state: reports gone, no-agent, unknown inspection and a working agent",
+     test_outgoing_state_reports_gone_no_agent_unknown_inspection_and_a_working_agent),
+    ("close shell pane: busy, gone and changed keep the pane; only a fresh idle shell closes",
+     test_close_shell_pane_busy_gone_and_changed_keep_the_pane_only_a_fresh_idle_shell_closes),
+    ("outgoing helpers: a herdr error returns error and never raises",
+     test_outgoing_helpers_a_herdr_error_returns_error_and_never_raises),
+    ("close outgoing: no menu keys after the lease or the process identity changes",
+     test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_changes),
+    ("close outgoing: no pane close after the lease changes during the idle wait",
+     test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait),
+    ("close-outgoing sends no /exit when work starts during the owner lock wait",
+     test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait),
+    ("close-outgoing sends no /exit when the pane process changes during the exiting append",
+     test_close_outgoing_no_exit_when_the_pane_process_changes_during_the_exiting_append),
+    ("close_shell_pane reprobes after authority waits on the owner lock",
+     test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock),
+    ("close_shell_pane stops on a stale fence before any close",
+     test_close_shell_pane_stops_on_a_stale_fence_before_any_close),
 ):
     check(name, test)
 
