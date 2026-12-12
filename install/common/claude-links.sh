@@ -850,6 +850,15 @@ link_claude_config_dir() {
   rm -rf "$cdir"/rules
   ln -sfn "$DOTFILEDIR"/claude/rules "$cdir"/rules
 
+  # References: on-demand detail named by pointer lines in the global file.
+  # Not auto-loaded, unlike rules. Same real-dir backup as rules.
+  if [[ -d "$cdir/references" && ! -L "$cdir/references" ]]; then
+    mv "$cdir/references" "$cdir/references.bak.$(date +%Y%m%d-%H%M%S)"
+    echo "[claude-links] Backed up pre-existing $cdir/references (real dir) before symlinking."
+  fi
+  rm -f "$cdir"/references
+  ln -sfn "$DOTFILEDIR"/claude/references "$cdir"/references
+
   # Skills: whole-dir symlink into the dotfiles repo, but only PERSONAL skills
   # are version-controlled (see claude/skills/.gitignore, which whitelists
   # them). ECC marketplace skills and continuous-learning's generated

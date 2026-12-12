@@ -1473,6 +1473,23 @@ if [ "$(readlink "$CFG/CLAUDE.md")" = "$DOTFILEDIR/claude/global-instructions.md
 else
     fail "link path points CLAUDE.md at claude/global-instructions.md"
 fi
+if [ "$(readlink "$CFG/references")" = "$DOTFILEDIR/claude/references" ] && [ -e "$CFG/references" ]; then
+    pass "link path points references at claude/references"
+else
+    fail "link path points references at claude/references"
+fi
+REFREAL="$TMP/cfg-real-references"
+mkdir -p "$REFREAL/references"
+echo keep >"$REFREAL/references/note.md"
+# The installer is bash ([[ ]]); under dash (Linux sh) a sourced call skips the
+# real-dir backup branch, so run this case in bash explicitly.
+bash -c '. "$1"; link_claude_config_dir "$2"' _ "$LINKS" "$REFREAL" >"$TMP/link-refreal.out" 2>&1
+refbak=$(ls -d "$REFREAL"/references.bak.* 2>/dev/null | head -n 1)
+if [ -L "$REFREAL/references" ] && [ -n "$refbak" ] && [ -f "$refbak/note.md" ]; then
+    pass "link path backs up a real references dir"
+else
+    fail "link path backs up a real references dir"
+fi
 OLDLINK="$TMP/cfg-old-link"
 mkdir -p "$OLDLINK"
 # Old source path, built from parts so the stale-path grep stays clean.
