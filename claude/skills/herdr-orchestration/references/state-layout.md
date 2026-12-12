@@ -71,7 +71,7 @@ STATE_ROOT/
     asks.jsonl                        # owner questions queued while away; `queue-ask` and `drop-ask` append
     fleet-scope.json                  # out-of-scope mark for `fleet-status` (see "fleet-scope.json" below); `ceo-scope` writes it
     relays.jsonl                      # owner direction relayed by the CEO (see "relays.jsonl" below); `ceo-relay` appends
-    rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
+    rollover.jsonl                    # rollover events: v2 {ts, event: adopted|handed-over|handover-failed|takeover|outgoing, handover, ...}; the adopted line is the handover ack; v1 lines are retired resume-helper outcomes
     tasks/
       <task_id>.json                  # durable task record
       <task_id>.done.json             # impl worker completion record
@@ -253,7 +253,12 @@ deleted only by compare-and-delete on `token`. `claim-owner` and
 fence equal `from_session`/`from_fence`. In one owner transaction adoption
 appends `{"v":2,"event":"adopted","handover":<sha256(token)[:16]>,...}` to
 `rollover.jsonl`, deletes the marker, then writes the lease and the mirror;
-the token itself is never logged. A malformed or expired marker reads as
+the token itself is never logged. The adopted line also records `from_pane`
+(the outgoing pane), `from_pid` and `from_pid_start` (the outgoing lease's pid
+and start id). `close-outgoing` appends `{"event":"outgoing","handover":<id>,
+"result":<word>,"attempt":<id>}` lines: `exiting` (intent, carries `attempt`),
+retryable results, and a final `closed`, `gone`, `no-agent`, `not-outgoing`,
+`lease-holder` or `manual`. A malformed or expired marker reads as
 absent. `carry` (at most 4000 characters) is printed as `carried:` lines in
 the new director's startup block.
 
