@@ -475,6 +475,27 @@ class WorkflowContextTests(unittest.TestCase):
         self.assertIn(result["writer"], range(32))
         self.assertEqual(result["items"], [result["writer"]] * 100)
 
+    def test_account_folders_is_the_unresolved_folder_map(self):
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("CLAUDE_WORK_TREE", "CLAUDE_WORK_CONFIG_DIR")}
+        link = self.tmp / "real"
+        link.mkdir()
+        (self.home / "Git").symlink_to(link)
+        with mock.patch.dict(os.environ, {**base, "HOME": str(self.home)}, clear=True):
+            folders = workflow_context.account_folders()
+        self.assertEqual(folders, {
+            "personal": {"config": self.home / ".claude",
+                         "tree": self.home / "Git" / "personal"},
+            "work": {"config": self.home / ".claude-work",
+                     "tree": self.home / "Git" / "work"},
+        })
+        over = {**base, "HOME": str(self.home),
+                "CLAUDE_WORK_TREE": "/w/tree", "CLAUDE_WORK_CONFIG_DIR": "/w/cfg"}
+        with mock.patch.dict(os.environ, over, clear=True):
+            folders = workflow_context.account_folders()
+        self.assertEqual(folders["work"], {"config": Path("/w/cfg"), "tree": Path("/w/tree")})
+        self.assertEqual(folders["personal"]["tree"], self.home / "Git" / "personal")
+
 
 if __name__ == "__main__":
     unittest.main()

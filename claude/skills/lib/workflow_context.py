@@ -115,19 +115,29 @@ def repository_context(cwd: str | Path) -> dict:
     }
 
 
+def account_folders() -> dict:
+    """Return the unresolved account-to-folder map; touches no file system path."""
+    home = Path(os.environ.get("HOME", str(Path.home())))
+    return {
+        "personal": {"config": home / ".claude", "tree": home / "Git" / "personal"},
+        "work": {
+            "config": Path(os.environ.get("CLAUDE_WORK_CONFIG_DIR", home / ".claude-work")),
+            "tree": Path(os.environ.get("CLAUDE_WORK_TREE", home / "Git" / "work")),
+        },
+    }
+
+
 def _claude_policy(cwd: str | Path, *, personal: bool) -> tuple[str, Path, dict, bool]:
     """Return account policy and whether repository ownership is personal by path.
 
     The fourth value is True only when the checkout or a canonical owner
     resolves under ~/Git/personal; CLAUDE_PERSONAL_ONLY=1 alone never sets it.
     """
-    home = _resolved(os.environ.get("HOME", str(Path.home())))
-    personal_root = _resolved(home / "Git" / "personal")
-    work_root = _resolved(os.environ.get("CLAUDE_WORK_TREE", home / "Git" / "work"))
-    personal_config = _resolved(home / ".claude")
-    work_config = _resolved(
-        os.environ.get("CLAUDE_WORK_CONFIG_DIR", home / ".claude-work")
-    )
+    folders = account_folders()
+    personal_root = _resolved(folders["personal"]["tree"])
+    work_root = _resolved(folders["work"]["tree"])
+    personal_config = _resolved(folders["personal"]["config"])
+    work_config = _resolved(folders["work"]["config"])
     try:
         context = repository_context(cwd)
     except subprocess.CalledProcessError:

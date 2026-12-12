@@ -47,7 +47,11 @@ repository path, a runtime or an account.
 
 - `fleet-status [--json]`: per repository, `lease=<live|stale|absent|unreadable>`,
   `open`, `pending`, `asks`, an open-task line and a queued-ask line, then
-  `repos: <n>`. `attention=director-down` marks a repository with pending
+  `repos: <n>`. A last
+  `other-account:` line (JSON: `other_account` with `kind` and `launch`) names
+  the other account (`work`, `personal`, `none` or `unknown`) and the command
+  that starts its CEO; it is built from the environment alone and reads none
+  of that account's state. `attention=director-down` marks a repository with pending
   tasks and no live lease (never set on an `out-of-scope` line). Values come from `owner_lease`, `pending_report`
   facts and `live_asks`. A record that is a link or not a regular file reads as
   `unreadable`; a directory that is a link is not a repository.
@@ -150,6 +154,7 @@ the post gate, which reuses the `pr_post_guard.py` draft store:
 ## Guarantees
 
 - Core verbs cannot reach the other account's state root: no flag selects one.
+- `fleet-status` builds its `other-account:` line from its own environment and the shared account map, and touches no path of the other account.
 - `claude/hooks/ceo_guard.py`, installed by `ceo()` as PreToolUse,
   PostToolUse (matcher `AskUserQuestion`) and UserPromptSubmit hooks with
   `--folder "$PWD"`, decides every call by this table and refuses any tool
