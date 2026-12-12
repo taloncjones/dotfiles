@@ -21,6 +21,8 @@ SPEC_REVIEW = (REPO / "claude/skills/codex-spec-review/SKILL.md").read_text(enco
 PLAN_REVIEW = (REPO / "claude/skills/codex-plan-review/SKILL.md").read_text(encoding="utf-8")
 POLICY_FILE = (REPO / "claude/skills/co-review/gate-policy.md").read_text(encoding="utf-8")
 HERDR = (REPO / "claude/skills/herdr-orchestration/SKILL.md").read_text(encoding="utf-8")
+SHIP_STEP = (REPO / "claude/skills/herdr-orchestration/references/ship-step.md").read_text(encoding="utf-8")
+DIRECTOR_MERGE = (REPO / "claude/skills/herdr-orchestration/references/director-merge.md").read_text(encoding="utf-8")
 BRIEF = (REPO / "claude/skills/herdr-orchestration/references/brief-template.md").read_text(encoding="utf-8")
 PR_READY = (REPO / "claude/commands/pr-ready.md").read_text(encoding="utf-8")
 
@@ -746,13 +748,13 @@ class CoReviewSkillText(unittest.TestCase):
         self.assertNotIn("--json headRefOid,statusCheckRollup", flat)
 
     def test_herdr_ship_briefs_come_from_dispatch_gate(self):
-        flat = " ".join(HERDR.split())
+        flat = " ".join(SHIP_STEP.split())
         sentence = ("Every ship brief is the text `dispatch-gate` renders from the `brief:ship` "
                     "block of `references/brief-template.md`; never hand-write a ship brief or "
                     "copy one from another task.")
         self.assertIn(sentence, flat)
         self.assertLess(flat.index("--phase ship --focus-file"), flat.index(sentence))
-        self.assertLess(flat.index(sentence), flat.index("## 6a."))
+        self.assertNotIn(sentence, " ".join(DIRECTOR_MERGE.split()))
 
     def test_mirror_captures_ci_and_runs_the_lessons_tier(self):
         for needle in ('ci-capture --repo "$REPO" --expected "$EXPECTED_IDENTITY" '
@@ -907,12 +909,10 @@ class PrBasePinText(unittest.TestCase):
         self.assertNotIn("merge_tree", section)
 
     def test_herdr_section_6_names_the_pr_base(self):
-        start = HERDR.index("\n## 6. ")
-        end = HERDR.index("\n## 6a. ")
-        self.assertIn("baseRefOid", HERDR[start:end])
-        self.assertIn("merge result", HERDR[start:end])
-        self.assertNotIn("up-to-date branch", HERDR)
-        self.assertNotIn("rule (d)", HERDR)
+        self.assertIn("baseRefOid", SHIP_STEP)
+        self.assertIn("merge result", SHIP_STEP)
+        self.assertNotIn("up-to-date branch", HERDR + SHIP_STEP + DIRECTOR_MERGE)
+        self.assertNotIn("rule (d)", HERDR + SHIP_STEP + DIRECTOR_MERGE)
 
     def test_pr_ready_and_ship_run_base_check(self):
         for needle in ("baseRefOid", "git ls-remote", "base-check"):
@@ -995,7 +995,7 @@ class SmallTierTextTests(unittest.TestCase):
         for needle in ("herdr-ship-brief: tier=auto", "herdr-ship-small-caps:"):
             self.assertIn(needle, SHIP)
         self.assertIn("herdr-ship-brief: tier=auto", BRIEF)
-        self.assertIn("`class` `delta` or `small`", HERDR)
+        self.assertIn("`class` `delta` or `small`", SHIP_STEP)
         self.assertIn("ship.small", (REPO / "claude/skills/herdr-orchestration/references/state-layout.md")
                       .read_text(encoding="utf-8"))
 

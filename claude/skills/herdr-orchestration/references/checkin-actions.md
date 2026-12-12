@@ -1,0 +1,69 @@
+# Check-in actions (moved from SKILL.md section 4)
+
+Moved from SKILL.md section 4: the per-action procedure for `relaunch-dead-worker`, `settle`, `stale-review-reset` and `carry-review`. Read the block a `next:` line names.
+
+## relaunch-dead-worker
+
+`relaunch-dead-worker` means the current plan or implement worker's agent is
+missing from a well-formed herdr agent list, its launch has no done record,
+and its row saw no launch, reprompt or event for 10 minutes; a reprompt cannot
+reach it, so `next` asks the owner. On "relaunch": (1) re-run the check-in; go on only while
+it reports this action for the same launch. (2) Run `herdr pane read` on
+the named pane; a live agent there means herdr's list missed it: report it,
+do not relaunch. (3) Pane at a shell: `render-brief --phase plan` or
+`implement` (a `changes-requested` task renders `--phase repair` with the same
+`--focus-file` and `--findings`), then `launch` into the same pane
+(repair: `--phase implement`; `references/kickoff.md` step 7). (4) Pane gone: `herdr pane split`, launch into the
+pane it prints; never reuse a pane no worker row names. Workspace
+gone: recreate it as kickoff does, or ask the owner to stop. (5) After
+`launch`, read `tasks/<task_id>.done.json`; if it names the dead launch, the
+old worker's `emit-done` landed late and the new row superseded it: report it
+and stop the new worker (best effort).
+On "stop", `write-task` the status the owner names (`failed` or `abandoned`).
+
+## settle details
+
+After an expired launch token (24 h), `settle` still proves the
+occupant when the row is `launched`, last on its pane, and the pane runs the
+runtime process the launch recorded (same pid and start time); a token naming
+another launch, or a row launched before this check, stays `occupant-unverified`.
+`settle` keeps its root pane (the first row's) and last pane, except in a
+gate-only workspace (every row `ship`): there it closes the workspace
+(`herdr workspace close`, never `--group`) once `workspace get` shows the
+worktree (`workspace-closed`, else `kept-workspace-unverified`). It closes any other pane once every row that
+used it is settled and releases it: a review or ship row on any settled
+reason, a plan, implement or repair row only when it is superseded, failed at
+launch, ship-reported, or its task is terminal. It also keeps a pane open
+(`pane: kept-occupied`) while a non-shell process still has the foreground
+or process-info fails or comes back empty, even once its own agent is gone.
+After `/exit` is confirmed delivered (`agent_prompted`, `agent_prompt_stalled`
+or `timeout`) and the agent is still live, settle reads the pane and sends
+agent-bound keys only when Claude Code's background-work exit menu is
+actually showing. When `/exit` returns `agent_not_running` (the agent left
+the pane during the wait) or `agent_not_found`, settle skips the menu read.
+Either way settle polls `herdr agent get <agent>` and reports `exited` once
+herdr returns `agent_not_found` or reports the agent in another pane; the
+row's agent is never judged by `agent list`. Before closing, settle waits
+for the pane's foreground to return to its shell. Each wait takes about 10
+seconds, or about 20 when herdr is slow.
+
+## stale-review-reset
+
+`stale-review-reset` also fires for a `completed` task pinned at HEAD: a
+review dispatch interrupted after `dispatch-gate` reserved the pin but before
+`review-dispatched` landed (a launch not accepted, or an accepted launch
+whose status write was lost). The remedy is the same
+stale-verdict reset: `write-task` the full record with `review_head_sha:
+null` and the status unchanged. That write retires the latest review
+launch (`retired_review_launch_ids`), and the next check-in reports
+`dispatch-review`; run section 5's `dispatch-gate` again.
+
+## carry-review
+
+**`carry-review`.** A `reviewed` task whose HEAD moved, with an approval that
+still verifies at its pin, reports `carry-review` ahead of
+`stale-review-reset`. Run it without asking, as a long background run; the
+command, exit codes and artifacts are in
+`references/ship-carry-forward.md` (Task review carry). A ship gate CHANGES
+verdict at the pin blocks the carry: `carry-review` exits 4 and the check-in
+reports `stale-review-reset` instead.
