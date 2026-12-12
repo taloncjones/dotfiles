@@ -39,7 +39,7 @@ import herdr_envelope as envelope
 import herdr_memory as memory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "lib"))
-from workflow_context import account_scope, atomic_bytes_at, atomic_json_at, open_state_parent, repository_context
+from workflow_context import account_folders, account_scope, atomic_bytes_at, atomic_json_at, open_state_parent, repository_context
 from workflow_context import git as context_git
 
 _PAYLOAD_SELECTION = contextvars.ContextVar("herdr_payload_selection", default=None)
@@ -7624,6 +7624,63 @@ def _fleet_tasks(rd, payload_root, poll=None, ask_tasks=frozenset()):
     return tasks, unreadable
 
 
+OTHER_ACCOUNT_FOLDER_RE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def _norm_path(path) -> str:
+    return os.path.normpath(os.path.abspath(path))
+
+
+def other_account() -> dict:
+    """Name the other account and the command that starts its CEO, from the environment only.
+
+    Resolves only HOME and this session's own CLAUDE_CONFIG_DIR; never any path of the other account.
+    """
+    if os.environ.get("CLAUDE_PERSONAL_ONLY") == "1":
+        return {"kind": "none", "launch": None}
+    folders = account_folders()
+    home = _norm_path(os.environ.get("HOME") or Path.home())
+    real_home = os.path.realpath(home)
+
+    def config_forms(path):
+        norm = _norm_path(path)
+        forms = {norm}
+        if norm.startswith(home + os.sep):
+            forms.add(real_home + norm[len(home):])
+        return forms
+
+    own_config = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not own_config:
+        own = "personal"
+    else:
+        own_forms = {_norm_path(own_config), os.path.realpath(own_config)}
+        if own_forms & config_forms(folders["work"]["config"]):
+            own = "work"
+        elif own_forms & config_forms(folders["personal"]["config"]):
+            own = "personal"
+        else:
+            return {"kind": "unknown", "launch": None}
+    other = "personal" if own == "work" else "work"
+    tree = _norm_path(folders[other]["tree"])
+    if OTHER_ACCOUNT_FOLDER_RE.fullmatch(tree) is None:
+        return {"kind": other, "launch": None}
+    folder = "~" + tree[len(home):] if tree.startswith(home + os.sep) else tree
+    return {"kind": other,
+            "launch": f"(cd {folder} && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)"}
+
+
+def other_account_line(other) -> str:
+    kind, launch = other["kind"], other["launch"]
+    if kind == "none":
+        return "other-account: none (CLAUDE_PERSONAL_ONLY=1)"
+    if kind == "unknown":
+        return "other-account: unknown (this state root belongs to neither the personal nor the work account)"
+    head = f"other-account: {kind} (its CEO and directors are not read from here)"
+    if launch is None:
+        return head + "; no launch command: its folder path has characters ceo refuses"
+    return f"{head}; see them with: {launch}"
+
+
 def fleet_report(root, now) -> dict:
     """Read-only rollup of every repository under one state root."""
     payload_root = Path(root).parent
@@ -7649,7 +7706,7 @@ def fleet_report(root, now) -> dict:
                       "attention": ["director-down"] if lease != "live" and pending and not hidden else [],
                       "tasks": tasks, "asks": asks, "scope": scope, "hidden": hidden})
     return {"root": str(root), "poll": "ok" if poll is not None else f"failed ({reason})",
-            "repos": repos}
+            "repos": repos, "other_account": other_account()}
 
 
 # Open statuses from references/state-layout.md, plus pr-open-pending-merge, paused and unknown.
@@ -7694,6 +7751,7 @@ def fleet_text(report) -> str:
             first = _fleet_clean((str(a["question"]).splitlines() or [""])[0][:120])
             lines.append(f"  ask {a['id']} task={a['task']} question={first}")
     lines.append(f"repos: {len(report['repos'])}")
+    lines.append(_fleet_clean(other_account_line(report["other_account"])))
     return "\n".join(lines)
 
 

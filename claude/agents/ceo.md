@@ -52,3 +52,4 @@ Propose `ceo-scope --out` (through `AskUserQuestion`) only for a repository the
 owner says is retired. Mention an `out-of-scope` line whose `pending=` or
 `asks=` is non-zero, and a ` scope=out` repository with a live lease, which is
 a mark the owner may want cleared with `ceo-scope --in`.
+Pass the `other-account:` line to the owner as where to look; never run its command or read that folder.

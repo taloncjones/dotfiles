@@ -151,7 +151,7 @@ check "R5 JSON form parses with the documented keys" $PY - "$CORE" <<'PYEOF'
 import json, subprocess, sys
 out = subprocess.run([sys.executable, sys.argv[1], "fleet-status", "--json"], capture_output=True, text=True, check=True).stdout
 d = json.loads(out)
-assert set(d) == {"root", "poll", "repos"}
+assert set(d) == {"root", "poll", "repos", "other_account"}
 assert d["poll"] == "failed (unavailable)", d["poll"]
 assert set(d["repos"][1]["tasks"][0]) == {"task_id", "status", "pane", "merge", "waiting", "since", "action", "note"}
 assert set(d["repos"][0]) == {"repo_slug", "lease", "open", "pending", "unreadable", "attention", "tasks", "asks", "scope", "hidden"}
@@ -1154,6 +1154,155 @@ sids = [x for x in os.listdir(gate) if re.fullmatch(r"pid-\d+\.sid", x)]
 assert len(sids) == 1 and open(os.path.join(gate, sids[0])).read().strip() == "s1", os.listdir(gate)
 PYEOF
 
+
+# --- other-account pointer (P1-P10): fresh HOME per case, no other-account state read ---
+LIBDIR="$PWD/claude/skills/lib"
+PH="$TMP/ph"
+mkdir -p "$PH"
+fsh() { env HOME="$PH" "$@" $PY "$CORE" fleet-status; }   # fsh [VAR=val ...]
+W_LINE='other-account: work (its CEO and directors are not read from here); see them with: (cd ~/Git/work && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)'
+P_LINE='other-account: personal (its CEO and directors are not read from here); see them with: (cd ~/Git/personal && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)'
+NP_LINE='other-account: work (its CEO and directors are not read from here); no launch command: its folder path has characters ceo refuses'
+last() { tail -n 1; }
+
+out=$(fsh)
+if [ "$(printf '%s\n' "$out" | last)" = "$W_LINE" ] && printf '%s\n' "$out" | tail -n 2 | head -n 1 | grep -q '^repos: [0-9][0-9]*$'; then
+    pass "P1 personal run ends with the work pointer"
+else fail "P1 personal run ends with the work pointer" "$out"; fi
+
+RW=$($PY -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PH/.claude-work")
+a=$(fsh CLAUDE_CONFIG_DIR="$PH/.claude-work" | last)
+b=$(fsh CLAUDE_CONFIG_DIR="$RW" | last)
+if [ "$a" = "$P_LINE" ] && [ "$b" = "$P_LINE" ]; then pass "P2 work run ends with the personal pointer"; else fail "P2 work run ends with the personal pointer" "$a
+$b"; fi
+
+a=$(fsh CLAUDE_PERSONAL_ONLY=1 | last)
+if [ "$a" = "other-account: none (CLAUDE_PERSONAL_ONLY=1)" ]; then pass "P3 personal-only machine prints other-account: none"; else fail "P3 personal-only machine prints other-account: none" "$a"; fi
+
+a=$(fsh CLAUDE_CONFIG_DIR="$TMP/custom" | last)
+if [ "$a" = "other-account: unknown (this state root belongs to neither the personal nor the work account)" ]; then
+    pass "P4 custom config dir prints other-account: unknown"
+else fail "P4 custom config dir prints other-account: unknown" "$a"; fi
+
+a=$(fsh CLAUDE_WORK_TREE="$PH/Work" | last)
+b=$(fsh CLAUDE_WORK_TREE="$TMP/a b")
+c=$(fsh CLAUDE_WORK_TREE="$TMP/x
+injected")
+if [ "$a" = "other-account: work (its CEO and directors are not read from here); see them with: (cd ~/Work && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)" ] \
+    && [ "$(printf '%s\n' "$b" | last)" = "$NP_LINE" ] && [ "$(printf '%s\n' "$c" | last)" = "$NP_LINE" ] \
+    && [ "$(printf '%s\n' "$b" | grep -c '^other-account:')" = 1 ] && [ "$(printf '%s\n' "$c" | grep -c '^other-account:')" = 1 ] \
+    && ! printf '%s\n%s\n' "$b" "$c" | grep -q 'injected\|a b'; then
+    pass "P5 CLAUDE_WORK_TREE moves the work pointer and a non-plain folder gets no launch command"
+else fail "P5 CLAUDE_WORK_TREE moves the work pointer and a non-plain folder gets no launch command" "$a
+$b
+$c"; fi
+
+a=$(fsh CLAUDE_WORK_CONFIG_DIR="$TMP/wcfg" CLAUDE_CONFIG_DIR="$TMP/wcfg" | last)
+if [ "$a" = "$P_LINE" ]; then pass "P6 CLAUDE_WORK_CONFIG_DIR names the work config dir"; else fail "P6 CLAUDE_WORK_CONFIG_DIR names the work config dir" "$a"; fi
+
+H7="$TMP/h7"
+p7() { env HOME="$H7" CLAUDE_CONFIG_DIR="$H7/.claude-work" $PY "$CORE" fleet-status "$@"; }
+mkdir -p "$H7/.claude-work/herdr-orch/wrepo/tasks"
+printf '{"task_id":"wtask","status":"in-progress"}\n' > "$H7/.claude-work/herdr-orch/wrepo/tasks/wtask.json"
+t1=$(p7); j1=$(p7 --json)
+mkdir -p "$H7/.claude/herdr-orch/psecretrepo/tasks" "$H7/Git/personal/psecretdir"
+printf '{"heartbeat_ts": %s}\n' "$(now)" > "$H7/.claude/herdr-orch/psecretrepo/owner.json"
+printf '{"task_id":"psecrettask","status":"in-progress"}\n' > "$H7/.claude/herdr-orch/psecretrepo/tasks/psecrettask.json"
+printf '{"v":1,"id":"pa1","event":"ask","task":"psecrettask","question":"psecretask?"}\n' > "$H7/.claude/herdr-orch/psecretrepo/asks.jsonl"
+t2=$(p7); j2=$(p7 --json)
+cleanup "$H7/.claude" "$H7/Git/personal"
+ln -s "$TMP/nowhere" "$H7/.claude"; mkdir -p "$H7/Git/personal"; chmod 000 "$H7/Git/personal"
+t3=$(p7); j3=$(p7 --json)
+chmod 700 "$H7/Git/personal"
+if [ "$t1" = "$t2" ] && [ "$t2" = "$t3" ] && [ "$j1" = "$j2" ] && [ "$j2" = "$j3" ] \
+    && printf '%s\n' "$t1" | grep -q '^  task wtask ' && [ "$(printf '%s\n' "$t1" | last)" = "$P_LINE" ] \
+    && ! printf '%s\n%s\n%s\n' "$t2" "$t3" "$j2" | grep -q psecret; then
+    pass "P7 work output is byte-identical whatever the personal account holds"
+else fail "P7 work output is byte-identical whatever the personal account holds" "$t1
+$t2
+$t3"; fi
+
+check "P8 the pointer touches no path of the other account" env HOME="$PH" $PY - "$CORE" <<'PYEOF'
+import builtins, contextlib, io, json, os, sys
+sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
+import herdr_orch_core as c
+home = os.environ["HOME"]
+real_home = os.path.realpath(home)
+seen = []
+def rec(path):
+    if isinstance(path, (str, bytes, os.PathLike)):
+        seen.append(os.path.abspath(os.fsdecode(path)))
+def wrap(mod, name):
+    real = getattr(mod, name)
+    def f(path, *a, **k):
+        rec(path)
+        return real(path, *a, **k)
+    setattr(mod, name, f)
+for name in ("stat", "lstat", "open", "listdir", "scandir", "readlink"):
+    wrap(os, name)
+wrap(os.path, "realpath")
+wrap(builtins, "open")
+def under(path, root):
+    return path == root or path.startswith(root + os.sep)
+cases = {"work": {"CLAUDE_CONFIG_DIR": os.path.join(home, ".claude-work")}, "personal": {}}
+others = {"work": [".claude", os.path.join("Git", "personal")], "personal": [".claude-work", os.path.join("Git", "work")]}
+for own, env in cases.items():
+    roots = []
+    for rel in others[own]:
+        roots += [os.path.join(home, rel), os.path.join(real_home, rel)]
+    for var in ("CLAUDE_CONFIG_DIR", "CLAUDE_PERSONAL_ONLY"):
+        os.environ.pop(var, None)
+    os.environ.update(env)
+    for argv in (["fleet-status"], ["fleet-status", "--json"]):
+        seen.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert c.main(argv) == 0
+        bad = [p for p in seen if any(under(p, r) for r in roots)]
+        assert not bad, (own, argv, bad)
+PYEOF
+
+check "P9 JSON other_account matches the text line in every state" $PY - "$CORE" "$PH" "$TMP" <<'PYEOF'
+import json, os, subprocess, sys
+core, ph, tmp = sys.argv[1:4]
+sys.path.insert(0, core.rsplit("/", 1)[0])
+import herdr_orch_core as c
+base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "WORKFLOW_"))}
+base["HOME"] = ph
+cases = [
+    ({}, "work", "(cd ~/Git/work && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)"),
+    ({"CLAUDE_CONFIG_DIR": ph + "/.claude-work"}, "personal", "(cd ~/Git/personal && unset CLAUDE_CONFIG_DIR WORKFLOW_PERSONAL_ACCOUNT && ceo)"),
+    ({"CLAUDE_PERSONAL_ONLY": "1"}, "none", None),
+    ({"CLAUDE_CONFIG_DIR": tmp + "/custom"}, "unknown", None),
+    ({"CLAUDE_WORK_TREE": tmp + "/a b"}, "work", None),
+]
+for env, kind, launch in cases:
+    e = {**base, **env}
+    run = lambda *a: subprocess.run([sys.executable, core, "fleet-status", *a], env=e, capture_output=True, text=True, check=True).stdout
+    got = json.loads(run("--json"))["other_account"]
+    assert got == {"kind": kind, "launch": launch}, (env, got)
+    assert run().splitlines()[-1] == c.other_account_line(got), env
+PYEOF
+
+check "P10 the launch command selects the advertised account" $PY - "$LIBDIR" "$PH" <<'PYEOF'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import workflow_context as wc
+home = sys.argv[2]
+base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "WORKFLOW_"))}
+base["HOME"] = home
+for printing, own_config, advertised, folder in (
+    ("work", home + "/.claude-work", "personal", home + "/Git/personal"),
+    ("personal", home + "/.claude", "work", home + "/Git/work"),
+):
+    os.makedirs(folder, exist_ok=True)
+    selectors = {**base, "CLAUDE_CONFIG_DIR": own_config, "WORKFLOW_PERSONAL_ACCOUNT": "1"}
+    cleared = {k: v for k, v in selectors.items() if k not in ("CLAUDE_CONFIG_DIR", "WORKFLOW_PERSONAL_ACCOUNT")}
+    os.environ.clear(); os.environ.update(cleared)
+    assert wc.account_scope(folder, "claude")["kind"] == advertised, printing
+    if advertised == "work":
+        os.environ.clear(); os.environ.update(selectors)
+        assert wc.account_scope(folder, "claude")["kind"] != "work", "selectors must outrank the folder"
+PYEOF
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
