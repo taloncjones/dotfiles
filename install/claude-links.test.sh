@@ -1481,7 +1481,9 @@ fi
 REFREAL="$TMP/cfg-real-references"
 mkdir -p "$REFREAL/references"
 echo keep >"$REFREAL/references/note.md"
-link_claude_config_dir "$REFREAL" >"$TMP/link-refreal.out" 2>&1
+# The installer is bash ([[ ]]); under dash (Linux sh) a sourced call skips the
+# real-dir backup branch, so run this case in bash explicitly.
+bash -c '. "$1"; link_claude_config_dir "$2"' _ "$LINKS" "$REFREAL" >"$TMP/link-refreal.out" 2>&1
 refbak=$(ls -d "$REFREAL"/references.bak.* 2>/dev/null | head -n 1)
 if [ -L "$REFREAL/references" ] && [ -n "$refbak" ] && [ -f "$refbak/note.md" ]; then
     pass "link path backs up a real references dir"
