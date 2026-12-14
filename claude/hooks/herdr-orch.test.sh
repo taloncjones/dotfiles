@@ -13409,7 +13409,7 @@ facts = c.checkin_facts(rd, dict(task, status="review-dispatched", review_head_s
 assert facts["review_correlates"] is True and facts["action"] == "changes-requested", facts
 PY
 
-check "checkin: rollover-due from a fresh host context record at or above rollover_pct" <<'SH'
+check "checkin: rollover-due only when config.json sets rollover_pct" <<'SH'
 root=$(mktemp -d); export CLAUDE_CONFIG_DIR="$root"
 CLI="python3 claude/hooks/herdr_legacy_fixture.py"
 SID=11111111-1111-4111-8111-111111111111
@@ -13418,10 +13418,17 @@ RD="$root/herdr-orch/slug-x"; mkdir -p "$RD/tasks" "$root/herdr-orch/context"
 printf '{"result":{"agents":[]}}' > "$root/a.json"
 printf '{"result":{"workspaces":[]}}' > "$root/w.json"
 NOW=$(python3 -c 'import time; print(int(time.time()))')
-printf '{"v":1,"session_id":"%s","used_pct":44,"ts":%s}' "$SID" "$NOW" > "$root/herdr-orch/context/$SID.json"
+printf '{"v":1,"session_id":"%s","used_pct":90,"ts":%s}' "$SID" "$NOW" > "$root/herdr-orch/context/$SID.json"
 out=$($CLI checkin --repo-slug slug-x --session "$SID" --fence "$F" --agents-json "$root/a.json" --workspaces-json "$root/w.json")
 ! printf '%s\n' "$out" | grep -q '^rollover-due'
 printf '%s\n' "$out" | grep -qx 'changed: no'
+printf '{"v":1,"user":"u","default_base":"origin/main"}' > "$RD/config.json"
+out=$($CLI checkin --repo-slug slug-x --session "$SID" --fence "$F" --agents-json "$root/a.json" --workspaces-json "$root/w.json")
+! printf '%s\n' "$out" | grep -q '^rollover-due'
+printf '{"v":1,"user":"u","default_base":"origin/main","rollover_pct":45}' > "$RD/config.json"
+printf '{"v":1,"session_id":"%s","used_pct":44,"ts":%s}' "$SID" "$NOW" > "$root/herdr-orch/context/$SID.json"
+out=$($CLI checkin --repo-slug slug-x --session "$SID" --fence "$F" --agents-json "$root/a.json" --workspaces-json "$root/w.json")
+! printf '%s\n' "$out" | grep -q '^rollover-due'
 printf '{"v":1,"session_id":"%s","used_pct":45,"ts":%s}' "$SID" "$NOW" > "$root/herdr-orch/context/$SID.json"
 out=$($CLI checkin --repo-slug slug-x --session "$SID" --fence "$F" --agents-json "$root/a.json" --workspaces-json "$root/w.json")
 printf '%s\n' "$out" | grep -qx 'rollover-due used_pct=45 threshold=45'
@@ -17120,8 +17127,11 @@ os.makedirs(T + "/herdr-orch/context")
 import json
 now = time.time()
 json.dump({"v": 1, "session_id": sid, "used_pct": 80, "ts": now}, open(T + "/herdr-orch/context/" + sid + ".json", "w"))
-assert c.fresh_used_pct(sid, now)[0] == 80 and c.rollover_due(T, sid, now) == (80, 45)
-assert c.fresh_used_pct(sid, now + 1000) is None and c.rollover_due(T, sid, now + 1000) is None
+rd = T + "/herdr-orch/rd"; os.makedirs(rd)
+assert c.fresh_used_pct(sid, now)[0] == 80 and c.rollover_due(rd, sid, now) is None
+json.dump({"rollover_pct": 45}, open(rd + "/config.json", "w"))
+assert c.rollover_due(rd, sid, now) == (80, 45)
+assert c.fresh_used_pct(sid, now + 1000) is None and c.rollover_due(rd, sid, now + 1000) is None
 PY
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

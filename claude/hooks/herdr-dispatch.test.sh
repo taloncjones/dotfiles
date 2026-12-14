@@ -8185,6 +8185,8 @@ def test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_cha
                         "outgoing": [{"result": "exiting", "attempt": appended[-1].get("attempt")}] if appended else []}
                 return "ok", info
             table = idle_exit_table(menu)
+            # No menu before /exit (a surviving menu is dismissed there); it shows after.
+            table[("pane", "read")] = ["prompt ready", menu]
             if flip == "identity":
                 # The first two process-info calls prove the process (state, pre-/exit); the pre-keys gate sees it gone.
                 table[("pane", "process-info")] = [out_proc(4242), out_proc(4242), out_proc(5555)]
@@ -8208,7 +8210,7 @@ def test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wa
     table = {("agent", "get"): [out_agent("idle"), out_agent("idle"), gone],
              ("pane", "process-info"): [out_proc(4242), out_proc(4242), out_proc(99)],
              ("agent", "prompt"): [{"type": "agent_prompted"}], ("pane", "get"): [{"type": "pane_info"}],
-             ("pane", "close"): [{"type": "ok"}]}
+             ("pane", "read"): ["prompt ready"], ("pane", "close"): [{"type": "ok"}]}
     state = {"idle_waited": False}
     def authority(rd, session, fence):
         if state["idle_waited"]:
@@ -8285,6 +8287,47 @@ def test_close_shell_pane_reprobes_after_authority_waits_on_the_owner_lock():
     with out_patched(script, authority=authority):
         got = herdr_dispatch.close_shell_pane("herdr", "w9:p1", "rd", "S", 1, {})
     assert got == "changed", got
+    assert ("pane", "close") not in script.verbs(), script.calls
+
+
+def _run_background_menu_close(read_replies):
+    """Run close_outgoing with scripted pane reads; -> (line, script, appended)."""
+    appended = []
+    saved = core.append_rollover_event
+    core.append_rollover_event = lambda rd, **f: appended.append(f)
+    table = {("agent", "get"): [out_agent("idle")], ("pane", "process-info"): [out_proc(4242)],
+             ("agent", "prompt"): [{"type": "agent_prompted"}], ("pane", "read"): read_replies,
+             ("agent", "send-keys"): [{"type": "ok"}], ("pane", "close"): [{"type": "ok"}]}
+    script = OutScript(table)
+    def authority(rd, session, fence):
+        outgoing = [dict(r, attempt=r.get("attempt")) for r in appended if r.get("result") == "exiting"]
+        return "ok", {"adopted": OUT_ADOPTED, "lease_pid": 7, "outgoing": outgoing}
+    try:
+        with out_patched(script, authority=authority):
+            line = herdr_dispatch.close_outgoing("rd", "S", 1, "w9:p2", "herdr", {})
+    finally:
+        core.append_rollover_event = saved
+    return line, script, appended
+
+
+def test_close_outgoing_a_background_work_exit_menu_keeps_the_pane_open_sends_esc_and_never_exit_anyway():
+    menu = "Background tasks are still running\n1. Exit anyway\n2. Stay"
+    line, script, appended = _run_background_menu_close(["prompt ready", menu])
+    assert line == "outgoing: pane w9:p1 left open (background-work)", line
+    assert ["agent", "send-keys", "w9:p1", "esc"] in script.calls, script.calls
+    assert ["agent", "send-keys", "w9:p1", "1", "enter"] not in script.calls, script.calls
+    assert ("pane", "close") not in script.verbs(), script.calls
+    assert appended[-1]["result"] == "background-work", appended
+
+
+def test_close_outgoing_a_surviving_background_work_menu_is_dismissed_before_any_exit():
+    menu = "Background tasks are still running\n1. Exit anyway\n2. Stay"
+    line, script, appended = _run_background_menu_close([menu])
+    assert line == "outgoing: pane w9:p1 left open (background-work)", line
+    assert ("agent", "prompt") not in script.verbs(), script.calls
+    assert ["agent", "send-keys", "w9:p1", "esc"] in script.calls, script.calls
+    assert not any(c[:2] == ["agent", "send-keys"] and ("1" in c[3:] or "enter" in c[3:])
+                   for c in script.calls), script.calls
     assert ("pane", "close") not in script.verbs(), script.calls
 
 
@@ -8636,6 +8679,10 @@ for name, test in (
      test_close_outgoing_no_menu_keys_after_the_lease_or_the_process_identity_changes),
     ("close outgoing: no pane close after the lease changes during the idle wait",
      test_close_outgoing_no_pane_close_after_the_lease_changes_during_the_idle_wait),
+    ("close outgoing: a background-work exit menu keeps the pane open, sends esc and never exit anyway",
+     test_close_outgoing_a_background_work_exit_menu_keeps_the_pane_open_sends_esc_and_never_exit_anyway),
+    ("close outgoing: a surviving background-work menu is dismissed before any /exit",
+     test_close_outgoing_a_surviving_background_work_menu_is_dismissed_before_any_exit),
     ("close-outgoing sends no /exit when work starts during the owner lock wait",
      test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait),
     ("close-outgoing sends no /exit when the pane process changes during the exiting append",

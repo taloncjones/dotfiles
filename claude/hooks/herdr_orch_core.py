@@ -1474,7 +1474,6 @@ def read_config(rd):
 
 
 CONTEXT_FRESH_SECS = 600
-ROLLOVER_PCT_DEFAULT = 45
 _CONTEXT_SESSION_RE = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 
 
@@ -1535,17 +1534,18 @@ def fresh_used_pct(session, now=None):
 
 
 def rollover_due(rd, session, now=None):
-    """(used_pct, threshold) when this session's fresh context record has
-    reached config rollover_pct, else None. A stale, foreign, oversized or
-    malformed record never triggers; the model never writes the record."""
+    """(used_pct, threshold) when config.json opts in with a valid rollover_pct
+    and this session's fresh context record has reached it, else None. No key
+    or an invalid one means no rollover (the director auto-compacts). A stale,
+    foreign, oversized or malformed record never triggers; the model never
+    writes the record."""
+    pct = read_config(rd).get("rollover_pct")
+    if not isinstance(pct, int) or isinstance(pct, bool) or not 10 <= pct <= 95:
+        return None
     fresh = fresh_used_pct(session, now)
     if fresh is None:
         return None
-    used = fresh[0]
-    pct = read_config(rd).get("rollover_pct")
-    if not isinstance(pct, int) or isinstance(pct, bool) or not 10 <= pct <= 95:
-        pct = ROLLOVER_PCT_DEFAULT
-    return (used, pct) if used >= pct else None
+    return (fresh[0], pct) if fresh[0] >= pct else None
 
 
 CONTEXT_PRUNE_LIMIT = 64
@@ -3392,7 +3392,7 @@ def _str_or_none(value):
 
 OUTGOING_FINAL = ("closed", "gone", "no-agent", "not-outgoing", "lease-holder", "manual")
 OUTGOING_RETRYABLE = ("working", "blocked", "unknown", "exit-incomplete", "busy",
-                      "changed", "error")
+                      "changed", "error", "background-work")
 
 
 def outgoing_authority(rd, session, fence, act=None):

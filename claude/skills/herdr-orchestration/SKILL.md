@@ -174,12 +174,15 @@ for the provider's `launch_env` mapping.
 
 ## 1a. Roll over to a new pane
 
-Roll over when the human asks, or when a check-in prints
-`rollover-due used_pct=<n> threshold=<t>`. That line comes from the host's
-own context reading (the statusline records it per session; `config.json`
-`rollover_pct`, default 45, sets the threshold); never estimate the fill
-yourself and never write the record. Check-in also deletes context records
-older than 10 minutes; they are inert. On `rollover-due`, write that pass's
+Directors compact in place by default (Claude Code auto-compaction; the
+`director_rollover` hook restores the lease and decisions). Roll over only when
+the human asks, or when `config.json` sets `rollover_pct` and a check-in prints
+`rollover-due used_pct=<n> threshold=<t>`. That line comes from the host's own
+context reading (the statusline records it per session); never estimate the
+fill yourself and never write the record. Check-in also deletes context records
+older than 10 minutes; they are inert. Before any rollover, finish or wait for
+this session's native subagents and background jobs, other than the wake watch
+and its timers (`references/rollover.md`). On `rollover-due`, write that pass's
 transitions, start no kickoff or dispatch in the same turn, then roll over.
 
 1. Finish or park the current action. Never roll over mid-kickoff or
