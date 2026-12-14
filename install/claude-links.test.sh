@@ -1473,6 +1473,43 @@ if [ "$(readlink "$CFG/CLAUDE.md")" = "$DOTFILEDIR/claude/global-instructions.md
 else
     fail "link path points CLAUDE.md at claude/global-instructions.md"
 fi
+if [ "$(readlink "$CFG/references")" = "$DOTFILEDIR/claude/references" ] && [ -e "$CFG/references" ]; then
+    pass "link path points references at claude/references"
+else
+    fail "link path points references at claude/references"
+fi
+REFREAL="$TMP/cfg-real-references"
+mkdir -p "$REFREAL/references"
+echo keep >"$REFREAL/references/note.md"
+# The installer is bash ([[ ]]); under dash (Linux sh) a sourced call skips the
+# real-dir backup branch, so run this case in bash explicitly.
+bash -c '. "$1"; link_claude_config_dir "$2"' _ "$LINKS" "$REFREAL" >"$TMP/link-refreal.out" 2>&1
+refbak=$(ls -d "$REFREAL"/references.bak.* 2>/dev/null | head -n 1)
+if [ -L "$REFREAL/references" ] && [ -n "$refbak" ] && [ -f "$refbak/note.md" ]; then
+    pass "link path backs up a real references dir"
+else
+    fail "link path backs up a real references dir"
+fi
+# The work-account CEO cannot read ~/.claude/references (deny follows symlinks),
+# so the Jira rules must live in the always-loaded global file.
+if grep -q -F '## Jira' "$DOTFILEDIR/claude/global-instructions.md" \
+    && grep -q -F 'Applies wherever a ticket is created' "$DOTFILEDIR/claude/global-instructions.md" \
+    && grep -q -F 'never as a fixup pass.' "$DOTFILEDIR/claude/global-instructions.md" \
+    && [ ! -e "$DOTFILEDIR/claude/references/jira.md" ]; then
+    pass "Jira rules live in the always-loaded global file"
+else
+    fail "Jira rules live in the always-loaded global file"
+fi
+REFFILE="$TMP/cfg-file-references"
+mkdir -p "$REFFILE"
+echo keep >"$REFFILE/references"
+bash -c '. "$1"; link_claude_config_dir "$2"' _ "$LINKS" "$REFFILE" >"$TMP/link-reffile.out" 2>&1
+reffbak=$(ls -d "$REFFILE"/references.bak.* 2>/dev/null | head -n 1)
+if [ -L "$REFFILE/references" ] && [ -n "$reffbak" ] && [ "$(cat "$reffbak")" = keep ]; then
+    pass "link path backs up a regular file named references"
+else
+    fail "link path backs up a regular file named references"
+fi
 OLDLINK="$TMP/cfg-old-link"
 mkdir -p "$OLDLINK"
 # Old source path, built from parts so the stale-path grep stays clean.

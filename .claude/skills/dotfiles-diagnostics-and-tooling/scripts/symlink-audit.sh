@@ -79,7 +79,7 @@ emit_claude_dir() {
   local cdir="$1" name
   row_section "claude config dir: $cdir"
   row_link "$cdir/CLAUDE.md" "$DOTFILES/claude/global-instructions.md"
-  for name in operating-principles.md commands agents hooks skills rules statusline.js; do
+  for name in operating-principles.md commands agents hooks skills rules references statusline.js; do
     row_link "$cdir/$name" "$DOTFILES/claude/$name"
   done
   # Local-only audit files: the installer links them only when present.

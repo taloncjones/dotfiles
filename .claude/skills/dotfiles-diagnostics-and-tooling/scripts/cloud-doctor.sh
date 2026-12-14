@@ -49,7 +49,7 @@ else
   fail "CLAUDE.md missing or not a symlink at $CLAUDE_DIR/CLAUDE.md (bootstrap-cloud.sh never ran?)"
 fi
 
-for name in operating-principles.md commands agents hooks skills rules statusline.js; do
+for name in operating-principles.md commands agents hooks skills rules references statusline.js; do
   path="$CLAUDE_DIR/$name"
   if [ -L "$path" ] && [ -e "$path" ]; then
     target="$(readlink "$path")"

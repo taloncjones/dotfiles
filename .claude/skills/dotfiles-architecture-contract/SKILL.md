@@ -41,7 +41,7 @@ Jargon, defined once:
 
 | Class                                       | Examples                                                                                                                                                                                     | Why                                                                                                                                                                    |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Symlinked (repo-owned, live)                | `zsh/` -> `~/.zshrc`; `claude/{global-instructions.md,commands,agents,hooks,skills,rules}` -> `~/.claude*/`; `git/hooks` -> `~/.config/git/hooks`; `bin/*` -> `~/bin/`                                    | One source of truth; `git pull` updates every machine; edits are testable in-repo                                                                                      |
+| Symlinked (repo-owned, live)                | `zsh/` -> `~/.zshrc`; `claude/{global-instructions.md,commands,agents,hooks,skills,rules,references}` -> `~/.claude*/`; `git/hooks` -> `~/.config/git/hooks`; `bin/*` -> `~/bin/`                                    | One source of truth; `git pull` updates every machine; edits are testable in-repo                                                                                      |
 | Seeded machine-local (template copied once) | `claude/settings.json.tmpl` -> `~/.claude*/settings.json`; `git/work/.gitconfig-work.tmpl` -> `~/.gitconfig-work`; `ssh/configs/agent.toml` -> 1Password agent config; `~/.ssh/config_local` | The live file is WRITTEN BY SOMETHING ELSE (plugin installers write settings.json) or holds data that must never be public (employer identity, vault names, lab hosts) |
 
 The rule: if any tool writes into the file at runtime, or if its real contents
@@ -180,7 +180,7 @@ path -- the installer IS the updater. Therefore every install step must be
 safely re-runnable on a machine that already has the state: `ln -sfn` not
 `ln -s`, seed-if-absent not overwrite, backup-then-replace for real dirs where
 a symlink belongs (`link_claude_config_dir` does this for
-`commands/agents/hooks/rules/skills`), sweeps for retired artifacts.
+`commands/agents/hooks/rules/references/skills`), sweeps for retired artifacts.
 
 Invariant: before merging any installer change, ask "what happens on the
 second run, and on a machine with pre-existing real files where symlinks

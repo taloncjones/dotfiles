@@ -174,6 +174,7 @@ dotfiles/
 │   └── setup-claude     # Add CLAUDE.md/.claude to .git/info/exclude in any repo
 ├── claude/           # Claude Code configuration
 │   ├── global-instructions.md  # Global instructions (installed as ~/.claude/CLAUDE.md)
+│   ├── references/         # On-demand detail the global instructions point at
 │   ├── settings.json.tmpl  # Settings template (seeded to ~/.claude/settings.json on first install)
 │   ├── commands/           # Custom slash commands
 │   └── hooks/              # Pre/post tool hooks
@@ -188,7 +189,7 @@ dotfiles/
 Two directory pairs in this tree differ only by a leading dot, and the dot
 means something specific: `claude/` is the SOURCE of the global Claude Code
 config, symlinked out to `~/.claude/` and `~/.claude-work/` (CLAUDE.md,
-hooks, skills, commands, rules, contracts) so every repo you open picks it
+hooks, skills, commands, rules, references, contracts) so every repo you open picks it
 up; `.claude/` is this repo's own PROJECT-level Claude config, read only
 when the dotfiles repo itself is open (the committed `settings.json`, which
 pins Superpowers off since its retirement, `hooks/session-

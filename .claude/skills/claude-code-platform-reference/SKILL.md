@@ -85,6 +85,7 @@ Live-verified layout of `~/.claude` in a cloud container, 2026-07-02
 | ------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CLAUDE.md`                                            | managed symlink | `claude/global-instructions.md` -- global instructions, loaded every session                                                                                                     |
 | `operating-principles.md`                              | managed symlink | `claude/operating-principles.md` -- pulled in via `@import` (see below)                                                                                             |
+| `references/`                                          | managed symlink | `claude/references/` -- on-demand detail named by pointer lines in `CLAUDE.md`; not auto-loaded                                                                    |
 | `commands/`                                            | managed symlink | `claude/commands/` -- slash commands                                                                                                                                |
 | `agents/`                                              | managed symlink | `claude/agents/` -- subagent definitions                                                                                                                            |
 | `hooks/`                                               | managed symlink | `claude/hooks/` -- guard hook scripts                                                                                                                               |
@@ -96,7 +97,7 @@ Live-verified layout of `~/.claude` in a cloud container, 2026-07-02
 | `projects/`, `sessions/`, `shell-snapshots/`, `tasks/` | LOCAL           | session/runtime state (platform-managed)                                                                                                                            |
 
 Note the defensive behavior in `link_claude_config_dir`: real (non-symlink)
-`commands/agents/hooks/rules/skills` dirs are backed up as
+`commands/agents/hooks/rules/references/skills` dirs are backed up as
 `<name>.bak.<timestamp>` before symlinking, and `seed_machine_local_file`
 removes a stale settings.json SYMLINK (write-through pollution risk) and warns
 when the existing file is under half the template size (corruption signal) --
