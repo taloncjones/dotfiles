@@ -1,5 +1,15 @@
 # Roll over to a new pane (SKILL.md section 1a)
 
+Directors compact in place unless the human asks for a rollover or the repo's
+`config.json` sets `rollover_pct` (opt-in, no default; see `state-layout.md`).
+
+Wait rule: before any rollover, finish or wait for this session's native
+subagents and background jobs (Bash `run_in_background`, Monitor), other than
+the wake watch and its timers. Claude Code exposes no reliable in-flight
+signal, so no verb checks this; the rule is yours. TaskStop of real work does
+not satisfy it unless the work is deliberately abandoned. A result that
+returns after the handover reaches a session that no longer holds the lease.
+
 4. `rollover: handed over to pane <p> ...` (exit 0): this session is fenced
    out. The verb stopped this session's watch; on a `watch:` line that says
    `unknown` or `not scanned`, TaskStop the watch task. Make
@@ -44,10 +54,16 @@ line. `close-outgoing` (fenced) closes the pane only when its agent is idle and
 still the outgoing director's own claude process (pid and start id recorded on
 the `adopted` line). It exits that agent, then closes the pane, and logs
 `outgoing` lines in `rollover.jsonl`. It never closes the pane that holds the
-lease or one whose agent is working. A retryable result (`working`, `blocked`,
-`unknown`, `exit-incomplete`, `busy`, `changed`, `error`) is offered again; the
-third becomes `manual`: close the pane by hand. A `/clear` of the incoming
-director before the close ends the backup.
+lease or one whose agent is working. If Claude Code shows its
+exit menu for running background work, `close-outgoing` sends `esc`, keeps the
+pane open and logs `background-work`; it never answers "Exit anyway". A
+retryable result (`working`, `blocked`, `unknown`, `exit-incomplete`, `busy`,
+`changed`, `error`, `background-work`) is offered again; the third becomes
+`manual`: close the pane by hand, and for `manual (background-work)` only after
+that session's subagents and background jobs have ended. A `/clear` of the
+incoming director before the close ends the backup; so does a later handover or
+a successor session id that no longer matches the `adopted` line, and the old
+pane then stays open with its work until someone closes it by hand.
 
 Every director start (`startup`, `resume`, `clear`, `compact`) also gets the
 `[INFO] herdr decisions` block from the core's `decisions` verb (the decisions

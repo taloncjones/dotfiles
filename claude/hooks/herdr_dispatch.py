@@ -1974,6 +1974,16 @@ def _answer_exit_menu(herdr_cli, row, env):
     return None
 
 
+def _dismiss_background_exit_menu(herdr_cli, row, env):
+    """True when the background-work exit menu showed and esc was sent."""
+    text = _run_herdr(herdr_cli, ["pane", "read", row["pane_id"], "--source", "detection",
+                                  "--lines", "20"], env=env, json_result=False)
+    if not BACKGROUND_EXIT_MENU_RE.search(text):
+        return False
+    _run_herdr(herdr_cli, ["agent", "send-keys", row["agent"], "esc"], env=env, json_result=False)
+    return True
+
+
 def _exit_agent(herdr_cli, row, env):
     sent = _send_exit(herdr_cli, row, env)
     if sent != "delivered":
@@ -2165,6 +2175,9 @@ def _outgoing_attempt(rd, session, fence, own_pane, herdr_cli, env, info):
         if state != "ready":
             return state
         try:
+            # A menu left by an interrupted attempt is dismissed before any /exit.
+            if _dismiss_background_exit_menu(herdr_cli, row, env):
+                return "background-work"
             return _send_exit(herdr_cli, row, env)
         except (DispatchError, OSError, ValueError, TypeError):
             return "error"
@@ -2183,7 +2196,8 @@ def _outgoing_attempt(rd, session, fence, own_pane, herdr_cli, env, info):
             return "lease-holder"
         if outgoing_identity(herdr_cli, pane, adopted, gate["lease_pid"], env) != "ok":
             return "exit-incomplete"
-        _answer_exit_menu(herdr_cli, row, env)
+        if _dismiss_background_exit_menu(herdr_cli, row, env):
+            return "background-work"
         if not _await_gone(herdr_cli, row, env):
             return "exit-incomplete"
     return close_shell_pane(herdr_cli, pane, rd, session, fence, env)

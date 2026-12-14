@@ -1904,6 +1904,24 @@ p compact | HERDR_ENV=1 CLAUDE_CODE_MESSAGING_SOCKET=$SOCK $H | ctx > "$FX/c.com
 grep -q 'repo: serial shipping \[' "$FX/c.compact"
 SH
 
+check "hook: compact re-establishes the lease (session, fence via check-fence) and injects decisions" <<'SH'
+export PATH="$ARMED_GH_BIN:$PATH"
+SOCK=/tmp/cc-socks/$$.sock
+S1=11111111-1111-4111-8111-111111111111
+S2=22222222-2222-4222-8222-222222222222
+F=$($CORE claim-owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S1 --host h --pid $$ --messaging-socket "$SOCK")
+$CORE note-decision --source owner --repo-path "$FX_REPO" --runtime claude --repo-slug "$FX_SLUG" --session $S1 --fence "$F" --repo-wide --text "compact keeps decisions" >/dev/null
+printf '{"hook_event_name":"SessionStart","source":"compact","agent_type":"director","session_id":"%s","cwd":"%s"}' "$S2" "$FX_REPO" \
+  | HERDR_ENV=1 CLAUDE_CODE_MESSAGING_SOCKET="$SOCK" python3 "$REPO_ROOT/claude/hooks/director_rollover.py" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])' > "$FX/c.compact2"
+grep -q 'lease re-established in place' "$FX/c.compact2"
+grep -qxF "repo_slug=$FX_SLUG session=$S2 fence=$((F + 1))" "$FX/c.compact2"
+grep -q '^\[INFO\] herdr decisions:' "$FX/c.compact2"
+grep -q 'repo: compact keeps decisions \[' "$FX/c.compact2"
+$CORE check-fence --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" --session $S2 --fence "$((F + 1))"
+if $CORE check-fence --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" --session $S1 --fence "$F"; then exit 1; fi
+SH
+
 check "hook: decisions after adopt-rollover omit carry already printed as carried lines" <<'SH'
 export PATH="$ARMED_GH_BIN:$PATH"
 cp "$HANDOVER_STUB" "$FX/bin/herdr"

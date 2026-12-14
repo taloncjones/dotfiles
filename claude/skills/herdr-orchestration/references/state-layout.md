@@ -431,8 +431,7 @@ file reads as unreadable and check-in prints `unreadable-record relays.jsonl`.
   "review": {
     "deadline_floor_secs": 900,
     "deadline_ceiling_secs": 3600
-  },
-  "rollover_pct": 45
+  }
 }
 ```
 
@@ -509,9 +508,10 @@ int in [60, 14400] (defaults 900 and 3600; a bad value takes its default; a
 ceiling below the floor is raised to it). `review-deadlines` sizes each
 review as floor + the pinned contract's summed `timeout_secs` + 20 s per
 changed file, capped at the ceiling, or the ceiling when an input is
-unknown; the hard bound adds 600 s. `rollover_pct` optional, a non-bool
-int in [10, 95] (default 45): `checkin` prints `rollover-due` when the
-session's fresh context record (at most 600 s old) reaches it. This file
+unknown; the hard bound adds 600 s. `rollover_pct` is an optional opt-in with no
+default, a non-bool int in [10, 95]: `checkin` prints `rollover-due` when the
+session's fresh context record (at most 600 s old) reaches it. Absent or invalid
+means no `rollover-due`, and the director compacts in place. This file
 holds the only employer/user identifiers; the shipped skill and fixtures
 never contain them.
 
