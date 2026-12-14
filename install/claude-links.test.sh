@@ -1490,6 +1490,26 @@ if [ -L "$REFREAL/references" ] && [ -n "$refbak" ] && [ -f "$refbak/note.md" ];
 else
     fail "link path backs up a real references dir"
 fi
+# The work-account CEO cannot read ~/.claude/references (deny follows symlinks),
+# so the Jira rules must live in the always-loaded global file.
+if grep -q -F '## Jira' "$DOTFILEDIR/claude/global-instructions.md" \
+    && grep -q -F 'Applies wherever a ticket is created' "$DOTFILEDIR/claude/global-instructions.md" \
+    && grep -q -F 'never as a fixup pass.' "$DOTFILEDIR/claude/global-instructions.md" \
+    && [ ! -e "$DOTFILEDIR/claude/references/jira.md" ]; then
+    pass "Jira rules live in the always-loaded global file"
+else
+    fail "Jira rules live in the always-loaded global file"
+fi
+REFFILE="$TMP/cfg-file-references"
+mkdir -p "$REFFILE"
+echo keep >"$REFFILE/references"
+bash -c '. "$1"; link_claude_config_dir "$2"' _ "$LINKS" "$REFFILE" >"$TMP/link-reffile.out" 2>&1
+reffbak=$(ls -d "$REFFILE"/references.bak.* 2>/dev/null | head -n 1)
+if [ -L "$REFFILE/references" ] && [ -n "$reffbak" ] && [ "$(cat "$reffbak")" = keep ]; then
+    pass "link path backs up a regular file named references"
+else
+    fail "link path backs up a regular file named references"
+fi
 OLDLINK="$TMP/cfg-old-link"
 mkdir -p "$OLDLINK"
 # Old source path, built from parts so the stale-path grep stays clean.

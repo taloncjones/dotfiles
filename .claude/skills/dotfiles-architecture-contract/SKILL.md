@@ -180,7 +180,7 @@ path -- the installer IS the updater. Therefore every install step must be
 safely re-runnable on a machine that already has the state: `ln -sfn` not
 `ln -s`, seed-if-absent not overwrite, backup-then-replace for real dirs where
 a symlink belongs (`link_claude_config_dir` does this for
-`commands/agents/hooks/rules/skills`), sweeps for retired artifacts.
+`commands/agents/hooks/rules/references/skills`), sweeps for retired artifacts.
 
 Invariant: before merging any installer change, ask "what happens on the
 second run, and on a machine with pre-existing real files where symlinks

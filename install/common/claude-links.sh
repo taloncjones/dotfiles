@@ -856,6 +856,10 @@ link_claude_config_dir() {
     mv "$cdir/references" "$cdir/references.bak.$(date +%Y%m%d-%H%M%S)"
     echo "[claude-links] Backed up pre-existing $cdir/references (real dir) before symlinking."
   fi
+  if [[ -e "$cdir/references" && ! -L "$cdir/references" && ! -d "$cdir/references" ]]; then
+    mv "$cdir/references" "$cdir/references.bak.$(date +%Y%m%d-%H%M%S)"
+    echo "[claude-links] Backed up pre-existing $cdir/references (regular file) before symlinking."
+  fi
   rm -f "$cdir"/references
   ln -sfn "$DOTFILEDIR"/claude/references "$cdir"/references
 

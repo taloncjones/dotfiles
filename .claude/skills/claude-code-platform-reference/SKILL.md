@@ -97,7 +97,7 @@ Live-verified layout of `~/.claude` in a cloud container, 2026-07-02
 | `projects/`, `sessions/`, `shell-snapshots/`, `tasks/` | LOCAL           | session/runtime state (platform-managed)                                                                                                                            |
 
 Note the defensive behavior in `link_claude_config_dir`: real (non-symlink)
-`commands/agents/hooks/rules/skills` dirs are backed up as
+`commands/agents/hooks/rules/references/skills` dirs are backed up as
 `<name>.bak.<timestamp>` before symlinking, and `seed_machine_local_file`
 removes a stale settings.json SYMLINK (write-through pollution risk) and warns
 when the existing file is under half the template size (corruption signal) --
