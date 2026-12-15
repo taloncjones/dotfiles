@@ -27,8 +27,6 @@ export type TaskFold =
       unknown_cost_runs: number
     }
 export type BandFacts = {
-  usedPct: number | null
-  ctxTs: number | null
   task: TaskFold | null
   limits: UsageLimit[]
 }

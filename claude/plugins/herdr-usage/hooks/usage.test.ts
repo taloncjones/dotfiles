@@ -7,7 +7,7 @@ const iso = (secFrom: number) => new Date(NOW + secFrom * 1000).toISOString()
 const agent = (over: object = {}) => ({
   input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, turns: 0, ...over,
 })
-const FACTS = { usedPct: 42, ctxTs: NOW / 1000 - 10, task: null, limits: [] as any[] }
+const FACTS = { task: null, limits: [] as any[] }
 
 type World = {
   env: Record<string, string>
@@ -91,7 +91,7 @@ test('nearestReset picks the earliest future reset and names it', () => {
   expect(nearestReset([{ kind: 'weird', percentUsed: 2, resetsAt: iso(60) }], NOW)?.label).toBe('weird')
 })
 
-test('bandText joins ctx, reset, task and session segments', () => {
+test('bandText joins reset, task and session segments', () => {
   const facts = {
     ...FACTS,
     limits: [{ kind: 'five_hour', percentUsed: 23.5, resetsAt: iso(2 * 3600 + 13 * 60) }],
@@ -102,21 +102,14 @@ test('bandText joins ctx, reset, task and session segments', () => {
   }
   const agents = { main: agent({ input_tokens: 900, output_tokens: 100 }), sub1: agent({ input_tokens: 99, output_tokens: 900 }) }
   expect(bandText(facts, agents, NOW)).toBe(
-    'ctx 42% | 5h 23.5% resets in 2h13m | task 12.3k in 2.5k out, 2 runs | session 999 in 1k out, 1 agents',
+    '5h 23.5% resets in 2h13m | task 12.3k in 2.5k out, 2 runs | session 999 in 1k out, 1 agents',
   )
 })
 
 test('bandText shows task unreadable and omits an absent task', () => {
   const facts = { ...FACTS, task: { error: 'unreadable' as const } }
-  expect(bandText(facts, {}, NOW)).toBe('ctx 42% | task unreadable | session 0 in 0 out, 0 agents')
-  expect(bandText(FACTS, {}, NOW)).toBe('ctx 42% | session 0 in 0 out, 0 agents')
-})
-
-test('ctx drops to - when ctx_ts is over 600 s old', () => {
-  const stale = { ...FACTS, ctxTs: NOW / 1000 - 601 }
-  expect(bandText(stale, {}, NOW)).toMatch(/^ctx - \|/)
-  expect(bandText({ ...FACTS, ctxTs: NOW / 1000 - 600 }, {}, NOW)).toMatch(/^ctx 42% \|/)
-  expect(bandText({ ...FACTS, usedPct: null, ctxTs: null }, {}, NOW)).toMatch(/^ctx - \|/)
+  expect(bandText(facts, {}, NOW)).toBe('task unreadable | session 0 in 0 out, 0 agents')
+  expect(bandText(FACTS, {}, NOW)).toBe('session 0 in 0 out, 0 agents')
 })
 
 test('addTurn sums main and subagent turns separately', () => {
@@ -144,7 +137,7 @@ test('turn.complete totals reach the band by agent', async ($, on) => {
   await $.turn.complete(turn(undefined, 100, 10))
   await $.turn.complete(turn('ag-1', 50, 5))
   const text = await band($)
-  expect(text).toBe('ctx - | session 164 in 15 out, 1 agents')
+  expect(text).toBe('session 164 in 15 out, 1 agents')
 })
 
 test('a second session.start keeps the run, its seq and its totals', async ($, on) => {
@@ -156,7 +149,7 @@ test('a second session.start keeps the run, its seq and its totals', async ($, o
   await clock.settle()
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await clock.settle()
-  expect(await band($)).toBe('ctx - | session 1.5k in 200 out, 0 agents')
+  expect(await band($)).toBe('session 1.5k in 200 out, 0 agents')
   await $.classic.Stop({})
   await clock.settle()
   const records = w.runs.filter(a => a[2] === 'record-usage').map(a => JSON.parse(a[a.length - 1]))
