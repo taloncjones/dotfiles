@@ -1559,26 +1559,60 @@ $CORE check-fence --repo-path "$FX_REPO" --repo-slug "$FX_SLUG" \
     --session 11111111-1111-4111-8111-111111111111 --fence "$F1"
 SH
 
-check "statusline: records host context fill for a herdr session only; meter unchanged" <<'SH'
-unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+check "statusline: records host context fill for a herdr session only; record matches the meter" <<'SH'
 node - <<'JS'
 const fs = require("fs"), path = require("path");
 const sl = require(process.env.REPO_ROOT + "/claude/statusline.js");
 const dir = process.env.FX + "/cfg";
 const sid = "11111111-1111-4111-8111-111111111111";
-const data = { session_id: sid, context_window: { remaining_percentage: 60, total_tokens: 1000000 } };
-// (60 - 16.5) / 83.5 = 52.1% usable left -> 48% used, the meter's own figure.
-if (sl.usedPercent(60, 1000000) !== 48) throw new Error("used " + sl.usedPercent(60, 1000000));
-if (!sl.buildContextMeter(60, 1000000).includes(" 48%")) throw new Error("meter changed");
+const data = { session_id: sid, context_window: { remaining_percentage: 60 } };
+// No token counts: the bar shows the host figure (100 - 60).
+if (sl.usedPercent(data.context_window) !== 40) throw new Error("used " + sl.usedPercent(data.context_window));
+if (!sl.buildContextMeter(data.context_window).includes(" 40%")) throw new Error("meter changed");
 sl.recordContext(data, { HERDR_ENV: "1", CLAUDE_CONFIG_DIR: dir }, 1700000000123);
 const rec = JSON.parse(fs.readFileSync(path.join(dir, "herdr-orch/context", sid + ".json"), "utf8"));
-if (rec.v !== 1 || rec.session_id !== sid || rec.used_pct !== 48 || rec.ts !== 1700000000)
+if (rec.v !== 1 || rec.session_id !== sid || rec.used_pct !== 40 || rec.ts !== 1700000000)
   throw new Error(JSON.stringify(rec));
 sl.recordContext(data, { CLAUDE_CONFIG_DIR: dir + "-off" }, 1);
 if (fs.existsSync(dir + "-off")) throw new Error("wrote without HERDR_ENV");
 sl.recordContext({ ...data, session_id: "../escape" }, { HERDR_ENV: "1", CLAUDE_CONFIG_DIR: dir }, 1);
 if (fs.readdirSync(path.join(dir, "herdr-orch/context")).length !== 1) throw new Error("bad id written");
 JS
+SH
+
+check "statusline: bar reaches 100% only at the auto-compaction point" <<'SH'
+node - <<'JS'
+const sl = require(process.env.REPO_ROOT + "/claude/statusline.js");
+const cw = (tokens, used) => ({ total_input_tokens: tokens, used_percentage: used, remaining_percentage: 100 - used, context_window_size: 1000000 });
+const exact = (tokens, window) => cw(tokens, (tokens * 100) / window);
+const cases = [
+  ["350k trigger", exact(317000, 350000), 100, 100],
+  ["350k past trigger", exact(345000, 350000), 100, 100],
+  ["350k trigger, rounded payload", cw(317000, 91), 100, 100],
+  ["350k half", exact(158500, 350000), 49, 51],
+  ["350k half, rounded payload", cw(158500, 45), 49, 51],
+  ["350k 98%", exact(310660, 350000), 97, 99],
+  ["350k 99.5% stays below 100", exact(315500, 350000), 99, 99],
+  ["800k trigger", exact(767000, 800000), 100, 100],
+  ["800k half", exact(383500, 800000), 49, 51],
+  ["450k trigger", exact(417000, 450000), 100, 100],
+  ["450k 90%", exact(375300, 450000), 89, 91],
+];
+for (const [label, c, lo, hi] of cases) {
+  const got = sl.usedPercent(c);
+  if (got < lo || got > hi) throw new Error(label + ": got " + got + ", want " + lo + ".." + hi);
+}
+JS
+SH
+
+check "statusline: auto-compact window env var does not shift the bar" <<'SH'
+for v in 350000 1000000; do
+CLAUDE_CODE_AUTO_COMPACT_WINDOW=$v node - <<'JS'
+const sl = require(process.env.REPO_ROOT + "/claude/statusline.js");
+const got = sl.usedPercent({ total_input_tokens: 158500, used_percentage: (158500 * 100) / 350000 });
+if (got < 49 || got > 51) throw new Error("env " + process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW + ": got " + got);
+JS
+done
 SH
 
 check "hook: executable, python3 shebang, registered on startup|resume|clear|compact" <<'SH'

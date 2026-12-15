@@ -25,11 +25,10 @@ const path = require("path");
 const os = require("os");
 const { execFileSync } = require("child_process");
 
-// Default total context window when the host does not report one.
-const DEFAULT_TOTAL_CTX = 1_000_000;
-// Claude Code reserves a buffer for autocompact (~16.5% of the window by
-// default). Subtract it so the meter reflects usable context, not raw tokens.
-const DEFAULT_AUTO_COMPACT_BUFFER_PCT = 16.5;
+// Claude Code compacts about 33000 tokens below the auto-compact window: its
+// docs give 400K -> ~367K, and 112 recorded compactions on a 350000 window
+// start at 316627-322671 tokens.
+const AUTO_COMPACT_HEADROOM_TOKENS = 33000;
 
 const RESET = "\x1b[0m";
 const DIM = "\x1b[2m";
@@ -188,29 +187,38 @@ function readGitInfo(dir) {
 }
 
 /**
- * Usable-context percentage used, as the meter shows it: the host's
- * remaining percentage minus the autocompact buffer, rescaled.
+ * Percentage of the way to auto-compaction, 0-100 (null when the host reports
+ * no percentage). The host's used_percentage is measured against the effective
+ * auto-compact window W, so W = tokens * 100 / used_percentage; compaction
+ * starts near W - AUTO_COMPACT_HEADROOM_TOKENS and the bar reads 100 there.
+ * Without token counts, the host's own percentage is shown.
  */
-function usedPercent(remaining, totalCtx) {
-  const acw = parseInt(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW || "0", 10);
-  const bufferPct =
-    acw > 0
-      ? Math.min(100, (acw / totalCtx) * 100)
-      : DEFAULT_AUTO_COMPACT_BUFFER_PCT;
-  const usableRemaining = Math.max(
-    0,
-    ((remaining - bufferPct) / (100 - bufferPct)) * 100,
-  );
-  return Math.max(0, Math.min(100, Math.round(100 - usableRemaining)));
+function usedPercent(contextWindow) {
+  const cw = contextWindow || {};
+  let used = cw.used_percentage;
+  if (typeof used !== "number" || !Number.isFinite(used)) {
+    const remaining = cw.remaining_percentage;
+    used = typeof remaining === "number" ? 100 - remaining : NaN;
+  }
+  if (typeof used !== "number" || !Number.isFinite(used)) return null;
+
+  let pct = used;
+  const tokens = cw.total_input_tokens;
+  if (typeof tokens === "number" && tokens > 0 && used > 0) {
+    const trigger =
+      Math.round((tokens * 100) / used) - AUTO_COMPACT_HEADROOM_TOKENS;
+    if (trigger > 0) pct = (tokens * 100) / trigger;
+  }
+  return Math.max(0, Math.min(100, Math.floor(pct)));
 }
 
 /**
  * Build the colored context-window meter segment, e.g. ' █████░░░░░ 47%'.
- * Returns '' when the host does not report remaining context.
+ * Returns '' when the host does not report context usage.
  */
-function buildContextMeter(remaining, totalCtx) {
-  if (remaining == null) return "";
-  const used = usedPercent(remaining, totalCtx);
+function buildContextMeter(contextWindow) {
+  const used = usedPercent(contextWindow);
+  if (used == null) return "";
 
   const filled = Math.floor(used / 10);
   const bar = "█".repeat(filled) + "░".repeat(10 - filled);
@@ -231,14 +239,10 @@ const SESSION_ID_RE =
 function recordContext(data, env, nowMs) {
   try {
     const session = data?.session_id;
-    const remaining = data?.context_window?.remaining_percentage;
     if (env.HERDR_ENV !== "1" || typeof session !== "string") return;
     if (!SESSION_ID_RE.test(session)) return;
-    if (typeof remaining !== "number" || !Number.isFinite(remaining)) return;
-    const used = usedPercent(
-      remaining,
-      data.context_window.total_tokens || DEFAULT_TOTAL_CTX,
-    );
+    const used = usedPercent(data.context_window);
+    if (used == null) return;
     const base = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
     const dir = path.join(base, "herdr-orch", "context");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -296,10 +300,7 @@ function render(data) {
   const claudeDir =
     process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 
-  const ctx = buildContextMeter(
-    data.context_window?.remaining_percentage,
-    data.context_window?.total_tokens || DEFAULT_TOTAL_CTX,
-  );
+  const ctx = buildContextMeter(data.context_window);
   const task = readActiveTask(session, claudeDir);
 
   const modelSeg = `${DIM}${model}${RESET}`;
