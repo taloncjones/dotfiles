@@ -1,6 +1,5 @@
 import type { BandFacts, TaskFold, UsageAgent, UsageAgents, UsageLimit, UsageRun } from '../types'
 
-export const CTX_FRESH_SECS = 600
 
 type TurnTokens = {
   input_tokens?: number
@@ -79,11 +78,9 @@ function taskSegment(task: TaskFold): string {
   return `task ${tokens(inp, task.output_tokens)}, ${task.runs} runs`
 }
 
-// One band line; ctx shows `-` once the statusline record is over 600 s old.
+// One band line.
 export function bandText(facts: BandFacts, agents: UsageAgents, nowMs: number): string {
-  const fresh = facts.ctxTs !== null && nowMs / 1000 - facts.ctxTs <= CTX_FRESH_SECS
-  const ctx = fresh && facts.usedPct !== null ? `${facts.usedPct}%` : '-'
-  const parts = [`ctx ${ctx}`]
+  const parts: string[] = []
   const reset = nearestReset(facts.limits, nowMs)
   if (reset) parts.push(`${reset.label} ${reset.percentUsed}% resets in ${duration(reset.inMs)}`)
   if (facts.task) parts.push(taskSegment(facts.task))

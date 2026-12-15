@@ -9,7 +9,7 @@ type Dollar = Parameters<Hook<'session.start'>>[0]
 const TICK_MS = 60000
 const VERB_TIMEOUT_MS = 10000
 
-const EMPTY: BandFacts = { usedPct: null, ctxTs: null, task: null, limits: [] }
+const EMPTY: BandFacts = { task: null, limits: [] }
 
 const runAtom = atom({ plugin: 'herdr-usage', key: 'run' } as const, null as UsageRun | null)
 const factsAtom = atom({ plugin: 'herdr-usage', key: 'facts' } as const, EMPTY)
@@ -63,9 +63,7 @@ async function refresh($: Dollar) {
   const out = argv ? await runVerb($, argv) : null
   if (!out || out.v !== 1) return
   const task: TaskFold | null = out.task && typeof out.task === 'object' ? out.task : null
-  const usedPct = typeof out.used_pct === 'number' ? out.used_pct : null
-  const ctxTs = typeof out.ctx_ts === 'number' ? out.ctx_ts : null
-  await update($, factsAtom, f => ({ ...f, usedPct, ctxTs, task }))
+  await update($, factsAtom, f => ({ ...f, task }))
 }
 
 async function record($: Dollar) {
