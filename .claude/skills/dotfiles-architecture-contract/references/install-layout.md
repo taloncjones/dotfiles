@@ -89,10 +89,10 @@ Tested by `install/herdr-manifest.test.sh` (fixtures in `herdr/agent-detection/f
 
 **Claude Code mods:**
 
-`claude/plugins/herdr-usage` is a Claude Code mod that draws one band above
-the prompt (nearest rate-limit reset, per-task and session token
-totals) in every herdr Claude session. It loads into the director (`director()`
-in `zsh/claude-account.zsh`) and into interactive Claude worker launches
+`claude/plugins/herdr-usage` is a Claude Code mod that draws one band above the
+prompt (nearest rate-limit reset, per-task and session token totals) in every
+herdr Claude session. It loads into the director (`director()` in
+`zsh/claude-account.zsh`) and into interactive Claude worker launches
 (`agent_runtime.launch_argv`) with `--plugin-dir` when the directory exists;
 headless Claude and Codex do not load it. It reads and writes state only
 through the core verbs `usage-status` and `record-usage` (a mod cannot import
