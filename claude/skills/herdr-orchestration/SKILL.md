@@ -300,6 +300,10 @@ sweep, and `merged` sweeps in section 6a.
 `stale-review-reset` on a `completed` task pinned at HEAD, and `carry-review`:
 read `references/checkin-actions.md` before acting on either.
 
+**`owner-feedback`.** An iterate task finished a round: read
+`references/iterate-mode.md`. It never reports `dispatch-review` or
+`accept-light` until the owner's approval turns the mode off.
+
 **`close-idle`.** A `reviewed` task parked at its reviewed head whose workspace holds
 no agent reports `close-idle` (ranked last). Run the printed line: it closes the
 workspace and keeps the worktree. Exit 3 (`kept`) leaves it open. A step that
@@ -479,6 +483,7 @@ too.
 | in-progress/blocked                          | Stop hint + no done.json + no commits                                                                                                                                                                  | `paused`                                       | in-progress             | no        |
 | in-progress/blocked                          | Stop hint + `outcome: failed` or errored, no usable branch                                                                                                                                             | `failed`                                       | failed                  | yes       |
 | in-progress/blocked/completed                | workspace+worktree gone, no completion                                                                                                                                                                 | `abandoned`                                    | abandoned               | yes       |
+| completed (iterate on)                       | owner approval recorded: `write-task` with `"iterate": "off"` (references/iterate-mode.md)                                                                                                              | `iterate-off`                                  | completed               | no        |
 | completed                                    | `accept-light` exit 0 (light dev tier at live HEAD; writes `light_accept`, no review record)                                                                                                           | `light-accepted`                               | reviewed                | no        |
 | completed                                    | full dev tier at live HEAD, by a full-tier path or `dev_tier: "full"` (guard: not already dispatched for this `review_head_sha`)                                                                       | `review-dispatched`                            | review-dispatched       | no        |
 | review-dispatched                            | exact review evidence at dispatched/live HEAD: `outcome: changes-requested`, blockers, or incomplete evidence (including a sized-review-deadline stop, then the section 5 step 6 re-dispatch question) | `changes-requested`                            | changes-requested       | no        |

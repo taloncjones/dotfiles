@@ -49,7 +49,7 @@ and refreshes the owner heartbeat while a task is active; without
 
 `checkin` prints one row per task with an `action` field. Values:
 `confirm-completion`, `confirm-plan`, `dispatch-review`, `confirm-review`,
-`changes-requested`, `carry-review`, `stale-review-reset`, `blocked`, `unblocked`,
+`changes-requested`, `owner-feedback`, `carry-review`, `stale-review-reset`, `blocked`, `unblocked`,
 `abandoned-candidate`, `mech-ledger`, `paused`, `failed`,
 `relaunch-dead-worker`, `reprompt-stalled`, `exit-idle-worker`, `close-idle`, `unknown`, `none`.
 `exit-idle-worker` ranks before `ship`; `close-idle` ranks last of all. Both

@@ -695,6 +695,14 @@ key when omitted and refuses a supplied change. A claim (status enters
 row to be a `launched` review at the pinned head whose launch is neither the
 recorded one nor retired. `reset-task` refuses the key and the status.
 
+`iterate` (optional, `"on"` or `"off"`) marks an owner-designated fast-iteration
+task: while `"on"`, no task review or light acceptance is due and the check-in
+reports `owner-feedback` per finished round. `write-task` inherits it when
+omitted and refuses other values, a record that is `"on"` with a non-null
+`review_head_sha`, and turning it on unless the newest `workers` row is a `plan`
+or `implement` row. `reset-task` refuses the same bad values. Approval writes
+`"off"`. Procedure: `references/iterate-mode.md`.
+
 `dev_tier` (optional, only `"full"`) is the owner or kickoff designation of the
 full dev tier. It is sticky: `write-task` inherits it when omitted and refuses a
 write that removes or changes it, and `reset-task` copies it from the reset

@@ -33,7 +33,8 @@ without it is all full tier. When the check-in reports `accept-light` instead
 of `dispatch-review`, run the `python3 "$DISPATCH" accept-light` line `next`
 prints: it records `reviewed` with `light_accept` and no task review (exit 3
 `promoted`: a task review is due). A repair re-enters the choice at its next
-completion. Details: `references/review-dispatch-details.md` ("Light dev tier").
+completion. An iterate task reports `owner-feedback` in place of either action
+until the owner approves (`references/iterate-mode.md`). Details: `references/review-dispatch-details.md` ("Light dev tier").
 
 1. Do not resume the implementer while review is pending. A `worktree open`
    here: `references/review-dispatch-details.md`.
