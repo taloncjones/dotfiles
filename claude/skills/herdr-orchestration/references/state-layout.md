@@ -379,10 +379,11 @@ fleet panel's Queue tab lists live asks.
 
 ### `relays.jsonl`
 
-Append-only, `v: 1`, written only by `ceo-relay` (the CEO session, after the
-owner approved the exact line) and read by `checkin` and `next`. One record
+Append-only, `v: 1`, written only by `ceo-relay` (the CEO session) and `director-relay` (a
+director, see `director-relay.md`), each after the owner approved the exact
+line, under `<repo>/.relays.lock`, and read by `checkin` and `next`. One record
 per relay: `{"v": 1, "event": "relay", "id", "ts", "source": "owner",
-"via": "ceo", "task": <id|null>, "ask": <id|null>, "text": <one line of at
+"via": "ceo" or "director:<slug>", "task": <id|null>, "ask": <id|null>, "text": <one line of at
 most 500 characters>, "draft": <8 hex digest>, "session"}`. A relay is
 pending until a memory-store decision record carries `relay: <id>`; `take-relay`
 writes that record. Readers skip a torn tail, a line that does not parse and

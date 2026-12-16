@@ -7838,9 +7838,13 @@ def _take_relay(ns) -> int:
             print(f"relay: {ns.id} already taken")
             return 0
         did = decision_id()
+        via = relay.get("via")
+        if not (via == "ceo" or (isinstance(via, str) and via.startswith("director:")
+                                 and valid_repo_slug(via[len("director:"):]))):
+            via = "ceo"
         rec = {"v": 1, "ts": now_iso(), "id": did, "event": "decision", "task": relay.get("task"),
                "source": "owner", "batch": None, "text": relay["text"], "relay": ns.id,
-               "via": "ceo", "session": ns.session, "fence": ns.fence}
+               "via": via, "session": ns.session, "fence": ns.fence}
         if relay.get("ask") and any(a["id"] == relay["ask"] for a in live_asks(rd)):
             rec["ask"] = relay["ask"]
         append_decision(rd, rec)
@@ -7854,6 +7858,56 @@ def _relay_instructions(digest, text, what="the relay") -> list:
             "Ask the owner with AskUserQuestion: put the text above in the question body, "
             f"one option `Post {what} (draft {digest})` and one option `Skip (skip draft {digest})`. "
             "Then rerun the identical command."]
+
+
+def _send_relay(root, slug, scope, task, ask, text, via, shown):
+    """Shared relay gate: dedupe, draft spend, append. -> (rc, wake prefix or None).
+
+    The caller completes the prefix with deliver_wake after releasing its locks.
+    """
+    digest = relay_digest(slug, scope, text)
+    rd = Path(root) / slug
+    full = relay_full_digest(slug, scope, text)
+    with coordination.ordered_lock(rd / ".relays.lock", "relay"):
+        relays, readable = read_relays(rd)
+        if not readable:
+            print(f"relay: {slug} unreadable-relays")
+            return 1, None
+        same = [r for r in relays if r.get("draft") == digest and relay_record_full(slug, r) == full]
+        if same:
+            first = same[0]
+            for other in same[1:]:
+                print(f"relay: {slug} duplicate {other['id']}")
+            if first["id"] in {d.get("relay") for d in read_decisions(rd)}:
+                print(f"relay: {first['id']} {slug} already-taken")
+                return 0, None
+            print(f"relay: {first['id']} {slug} already-pending")
+            return 0, f"notice: {slug}"
+        if ask is not None:
+            live = next((a for a in live_asks(rd) if a["id"] == ask), None)
+            if live is None:
+                print(f"relay: {slug} unknown-ask")
+                return 1, None
+            task = live["task"]
+        import pr_post_guard as ppg
+        sid = ppg.shim_session_id()
+        if not sid:
+            print("relay: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
+            return 1, None
+        gate = ppg.gate_dir()
+        import ceo_guard
+        if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
+            ppg.register_draft(gate, sid, digest, [full], shown, time.time())
+            print("\n".join(_relay_instructions(digest, shown)))
+            if ppg.draft_path(gate, sid, digest, "spent").exists():
+                print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")
+            print(f"relay: {slug} not-approved draft={digest}")
+            return 3, None
+        rid = decision_id()
+        _append_jsonl(rd / RELAYS_FILE, [{"v": 1, "event": "relay", "id": rid, "ts": now_iso(),
+                                          "source": "owner", "via": via, "task": task, "ask": ask,
+                                          "text": text, "draft": digest, "session": sid}])
+    return 0, f"relay: {rid} {slug}"
 
 
 def _ceo_relay(ns, root) -> int:
@@ -7870,53 +7924,38 @@ def _ceo_relay(ns, root) -> int:
         scope = f"task:{ns.task}"
     else:
         scope = "repo"
-    digest = relay_digest(slug, scope, text)
-    rd = Path(root) / slug
-    relays, readable = read_relays(rd)
-    if not readable:
-        print(f"relay: {slug} unreadable-relays")
-        return 1
-    full = relay_full_digest(slug, scope, text)
-    same = [r for r in relays if r.get("draft") == digest and relay_record_full(slug, r) == full]
-    own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
-    if same:
-        first = same[0]
-        for other in same[1:]:
-            print(f"relay: {slug} duplicate {other['id']}")
-        if first["id"] in {d.get("relay") for d in read_decisions(rd)}:
-            print(f"relay: {first['id']} {slug} already-taken")
-        else:
-            print(f"relay: {first['id']} {slug} already-pending")
-            print(f"notice: {slug} {deliver_wake(rd, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
-        return 0
-    task = ns.task
-    if ns.ask is not None:
-        ask = next((a for a in live_asks(rd) if a["id"] == ns.ask), None)
-        if ask is None:
-            print(f"relay: {slug} unknown-ask")
-            return 1
-        task = ask["task"]
-    import pr_post_guard as ppg
-    sid = ppg.shim_session_id()
-    if not sid:
-        print("relay: no Claude session id (CLAUDE_CODE_SESSION_ID); drafts are per session", file=sys.stderr)
-        return 1
-    gate = ppg.gate_dir()
     shown = f"Relay to director:{slug} ({scope}): {text}"
-    import ceo_guard
-    if not ceo_guard.spend_matching(ppg, gate, sid, digest, shown, full):
-        ppg.register_draft(gate, sid, digest, [full], shown, time.time())
-        print("\n".join(_relay_instructions(digest, shown)))
-        if ppg.draft_path(gate, sid, digest, "spent").exists():
-            print(f"[WARNING] draft {digest} already ran once; read the target first: a duplicate is possible")
-        print(f"relay: {slug} not-approved draft={digest}")
-        return 3
-    rid = decision_id()
-    _append_jsonl(rd / RELAYS_FILE, [{"v": 1, "event": "relay", "id": rid, "ts": now_iso(),
-                                      "source": "owner", "via": "ceo", "task": task, "ask": ns.ask,
-                                      "text": text, "draft": digest, "session": sid}])
-    print(f"relay: {rid} {slug} {deliver_wake(rd, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
-    return 0
+    rc, wake = _send_relay(root, slug, scope, ns.task, ns.ask, text, "ceo", shown)
+    if wake:
+        own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
+        print(f"{wake} {deliver_wake(Path(root) / slug, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
+    return rc
+
+
+def _director_relay(ns) -> int:
+    wake = None
+    with _fenced_or_stale(ns) as rd:
+        if rd is None:
+            return 1
+        if ns.to == ns.repo_slug:
+            print(f"relay: {ns.to} own-repo")
+            return 1
+        root = Path(rd).parent
+        if not fleet_repo_ok(root, ns.to):
+            print(f"relay: {ns.to} not-a-repo")
+            return 1
+        text = _decision_text(sys.stdin.read().removesuffix("\n"))
+        if ns.task is not None:
+            _require(valid_task_id(ns.task), "invalid task id")
+            scope = f"task:{ns.task}"
+        else:
+            scope = "repo"
+        shown = f"Relay from director:{ns.repo_slug} to director:{ns.to} ({scope}): {text}"
+        rc, wake = _send_relay(root, ns.to, scope, ns.task, None, text, f"director:{ns.repo_slug}", shown)
+    if wake:
+        own_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
+        print(f"{wake} {deliver_wake(root / ns.to, 'ceo', CEO_WAKE_EVENT, own_socket=own_socket)}")
+    return rc
 
 
 def scope_full_digest(slug, mark, fence) -> str:
@@ -8338,6 +8377,7 @@ def _main(argv=None) -> int:
     qa_scope.add_argument("--repo-wide", action="store_true")
     add("answer-ask", "--id", "--text", fenced=True)
     add("take-relay", "--id", fenced=True)
+    add("director-relay", "--to", fenced=True).add_argument("--task", default=None)
     add("drop-ask", "--id", fenced=True).add_argument("--reason", choices=[r for r in ASK_DROP_REASONS if r != "superseded"], required=True)
     sq = add("set-queue", fenced=True)
     sq.add_argument("--todo", action="append", default=[])
@@ -8472,6 +8512,8 @@ def _main(argv=None) -> int:
         return _answer_ask(ns)
     if ns.cmd == "take-relay":
         return _take_relay(ns)
+    if ns.cmd == "director-relay":
+        return _director_relay(ns)
     if ns.cmd == "drop-ask":
         return _drop_ask(ns)
     if ns.cmd == "set-queue":

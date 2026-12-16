@@ -919,6 +919,104 @@ check "G24 a heredoc save with an empty body is refused" test "$(bc "$(printf "p
 
 expect "G25 an unrelated hook event exits 0" 0 "$(gcall '{"hook_event_name":"Stop","session_id":"s1"}')"
 
+# --- DR: director-relay (two claimed repositories, sender A and target B) ---
+DRFIX="$TMP/drfix.py"
+cat > "$DRFIX" <<'PYFIX'
+import importlib.util, json, os, subprocess, tempfile
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+tmp = os.path.realpath(tempfile.mkdtemp())
+home = os.path.join(tmp, "home")
+gate = os.path.join(tmp, "gate")
+os.makedirs(gate)
+os.environ.update(HOME=home, HERDR_COORDINATION_ROOT=os.path.join(tmp, "coord"),
+                  DOTFILES_POST_GATE_DIR=gate, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID="",
+                  GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                  GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                  GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+for k in ("CLAUDE_CONFIG_DIR", "HERDR_ENV"):
+    os.environ.pop(k, None)
+spec = importlib.util.spec_from_file_location("core", CORE)
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+
+def run(*a, stdin=""):
+    return subprocess.run(["python3", CORE, *a], input=stdin, capture_output=True, text=True)
+
+def claim(name):
+    repo = os.path.join(home, "Git", "personal", name)
+    os.makedirs(repo)
+    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "init"],
+                 ["remote", "add", "origin", f"https://github.com/acme/{name}.git"]):
+        subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+    slug = c._context_slug(c.repository_context(repo))
+    fence = run("claim-owner", "--repo-slug", slug, "--repo-path", repo, "--session", "S-" + name,
+                "--host", "h", "--pid", str(os.getpid())).stdout.strip()
+    rd = os.path.join(home, ".claude", "herdr-orch", slug)
+    return slug, ["--session", "S-" + name, "--fence", fence], rd, repo
+
+A, FA, RDA, REPOA = claim("alpha")
+B, FB, RDB, REPOB = claim("beta")
+
+def relay(text, to, *extra):
+    return run("director-relay", "--repo-slug", A, *FA, "--to", to, *extra, stdin=text + "\n")
+
+def shown(scope, text):
+    return f"Relay from director:{A} to director:{B} ({scope}): {text}"
+
+def approve(scope, text):
+    rec = {"v": 3, "created": 0, "argv": [c.relay_full_digest(B, scope, text)], "text": shown(scope, text), "cwd": ""}
+    path = os.path.join(gate, f"s1.draft-{c.relay_digest(B, scope, text)}.approved")
+    open(path, "w").write(json.dumps(rec))
+    return path
+
+def b_relays():
+    path = os.path.join(RDB, "relays.jsonl")
+    return [json.loads(x) for x in open(path)] if os.path.exists(path) else []
+PYFIX
+check "DR1 a director relay with no approved draft exits 3 and writes nothing" $PY - "$DRFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+p = relay("ship the image", B)
+digest = c.relay_digest(B, "repo", "ship the image")
+assert p.returncode == 3, (p.returncode, p.stdout, p.stderr)
+assert f"relay: {B} not-approved draft={digest}" in p.stdout, p.stdout
+assert os.path.exists(os.path.join(gate, f"s1.draft-{digest}.pending"))
+assert b_relays() == []
+approved = approve("repo", "a different line")
+p = relay("ship the image", B)
+assert p.returncode == 3 and b_relays() == [] and os.path.exists(approved), (p.stdout, p.stderr)
+PYEOF
+check "DR2 an approved director relay lands with via naming the sender and the target check-in lists it" $PY - "$DRFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+approved = approve("repo", "ship the image")
+p = relay("ship the image", B)
+assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+assert not os.path.exists(approved)
+assert os.path.exists(approved[:-len(".approved")] + ".spent")
+recs = b_relays()
+assert len(recs) == 1 and recs[0]["via"] == f"director:{A}" and recs[0]["source"] == "owner", recs
+assert p.stdout.startswith(f"relay: {recs[0]['id']} {B} "), p.stdout
+agents, wss = os.path.join(tmp, "a.json"), os.path.join(tmp, "w.json")
+open(agents, "w").write('{"result":{"agents":[]}}')
+open(wss, "w").write('{"result":{"workspaces":[]}}')
+out = run("next", "--repo-slug", B, *FB, "--repo-path", REPOB, "--runtime", "claude",
+          "--agents-json", agents, "--workspaces-json", wss).stdout
+assert f"relay {recs[0]['id']} scope=repo text=ship the image" in out, out
+t = run("take-relay", "--repo-slug", B, *FB, "--id", recs[0]["id"])
+assert t.returncode == 0, (t.stdout, t.stderr)
+assert [d["via"] for d in c.read_decisions(RDB) if d.get("relay") == recs[0]["id"]] == [f"director:{A}"]
+again = relay("ship the image", B)
+assert f"already-taken" in again.stdout and len(b_relays()) == 1, again.stdout
+PYEOF
+check "DR3 a director cannot relay to its own repository" $PY - "$DRFIX" <<'PYEOF'
+import sys
+exec(open(sys.argv[1]).read())
+p = relay("ship the image", A)
+assert p.returncode == 1 and f"relay: {A} own-repo" in p.stdout, (p.returncode, p.stdout, p.stderr)
+assert os.listdir(gate) == []
+assert not os.path.exists(os.path.join(RDA, "relays.jsonl"))
+PYEOF
+
 # --- S: fleet scope mark and ceo-scope ---
 SLIB="$TMP/scopelib.py"
 cat > "$SLIB" <<'PYEOF'
