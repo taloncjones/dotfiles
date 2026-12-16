@@ -121,7 +121,7 @@ repository path, a runtime or an account.
    is pending until a decisions-log record (memory store; `decisions --all` lists all) carries `relay: <id>`.
 4. The director runs `take-relay --repo-slug <slug> --session <id> --fence <n>
    --id <relay-id>` (fenced, like `answer-ask`). It appends one owner
-   decision with `via: ceo` and `relay: <id>` (plus `ask: <id>` when the
+   decision whose `via` copies the relay's (`ceo`, or `director:<slug>` for a director relay) and `relay: <id>` (plus `ask: <id>` when the
    relay's ask is still live, which closes it) and prints `decision: <id>` then `text: <full relay text>`; act on that text.
    A second take prints `relay: <id> already taken`; an unknown id exits 2; a
    stale fence prints `owner: stale-fence` and writes nothing.
