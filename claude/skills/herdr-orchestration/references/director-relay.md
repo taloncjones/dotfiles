@@ -7,8 +7,8 @@ wake-only; only this verb (and the CEO's `ceo-relay`) writes a relay.
 ## Verb
 
 ```bash
-printf '%s\n' "<one line, 1-500 characters>" | python3 "$CORE" director-relay \
-  --repo-slug <own slug> --session <id> --fence <n> --to <target slug> [--task <id>]
+printf '%s\n' "<one line, 1-500 characters>" | python3 "$CORE" \
+  director-relay --repo-slug <own slug> --session <id> --fence <n> --to <target slug> [--task <id>]
 ```
 
 Fenced like `take-relay`. Scope is the target's whole repository, or one task
