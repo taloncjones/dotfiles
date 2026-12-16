@@ -48,6 +48,7 @@ sh install/herdr-manifest.test.sh
 sh bin/remote-access-doctor.test.sh
 sh bin/zed-claude-agent.test.sh
 bash bin/op-env.test.sh
+bash bin/test-slot.test.sh
 sh bin/token-burn.test.sh
 sh bin/dotfiles-tests.test.sh
 sh bin/dotfiles-test-env.test.sh

@@ -76,7 +76,10 @@ def main(argv):
     env = dict(os.environ)
     fd = None
     if env.get("TEST_SLOT_HELD") != "1":
-        fd = acquire(" ".join(argv))
+        try:
+            fd = acquire(" ".join(argv))
+        except OSError as exc:
+            print(f"[WARNING] test-slot: {exc}; running without a slot", file=sys.stderr)
     env["TEST_SLOT_HELD"] = "1"
     try:
         proc = subprocess.Popen(argv, env=env)

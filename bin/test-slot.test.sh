@@ -46,4 +46,10 @@ sleep 1
 check "freed slot runs" "$(cat "$tmp/freed.out")" freed
 check "no wait after kill" "$(grep -c waiting "$tmp/freed.err")" 0
 
+# unwritable slot dir: warn and run the command anyway, exit code passes through
+mkdir "$tmp/ro" && chmod 500 "$tmp/ro"
+TEST_SLOT_DIR="$tmp/ro/slots" "$slot" -- sh -c 'exit 5' 2>"$tmp/ro.err"; check "unwritable rc" "$?" 5
+check "unwritable warns" "$(grep -c 'running without a slot' "$tmp/ro.err")" 1
+chmod 700 "$tmp/ro"
+
 exit $fail

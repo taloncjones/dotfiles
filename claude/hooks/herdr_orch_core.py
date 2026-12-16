@@ -308,7 +308,11 @@ def run_contract_commands(commands, worktree, pass_fds=(), output=None) -> int:
             slot = None
     if slot is None:
         return _run_contract_commands(commands, worktree, pass_fds, output)
-    fd = slot.acquire("verify-contract")
+    try:
+        fd = slot.acquire("verify-contract")
+    except OSError as exc:
+        print(f"[WARNING] test-slot: {exc}; running without a slot", file=sys.stderr)
+        return _run_contract_commands(commands, worktree, pass_fds, output)
     try:
         return _run_contract_commands(commands, worktree, pass_fds, output)
     finally:

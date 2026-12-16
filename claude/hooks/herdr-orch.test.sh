@@ -30,6 +30,7 @@ TMPDIR=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || TMPDIR=""
 [ -n "$TMPDIR" ] || TMPDIR=/tmp
 TMPDIR=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMPDIR")
 export TMPDIR
+export TEST_SLOT_DIR=$(mktemp -d)
 PASS=0
 FAIL=0
 
