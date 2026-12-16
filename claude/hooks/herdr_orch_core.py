@@ -285,7 +285,37 @@ def base_literal_command(commands, base_sha):
     return None
 
 
+def _test_slot_module():
+    """Load bin/test-slot (shared slot lock logic); None when it is absent."""
+    import importlib.machinery
+    path = Path(__file__).resolve().parents[2] / "bin" / "test-slot"
+    if not path.is_file():
+        return None
+    loader = importlib.machinery.SourceFileLoader("test_slot", str(path))
+    spec = importlib.util.spec_from_loader("test_slot", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
 def run_contract_commands(commands, worktree, pass_fds=(), output=None) -> int:
+    """Run the contract commands under one machine-wide test slot."""
+    slot = None
+    if os.environ.get("TEST_SLOT_HELD") != "1":
+        try:
+            slot = _test_slot_module()
+        except (OSError, ImportError, SyntaxError):
+            slot = None
+    if slot is None:
+        return _run_contract_commands(commands, worktree, pass_fds, output)
+    fd = slot.acquire("verify-contract")
+    try:
+        return _run_contract_commands(commands, worktree, pass_fds, output)
+    finally:
+        os.close(fd)
+
+
+def _run_contract_commands(commands, worktree, pass_fds=(), output=None) -> int:
     """Run each contract command via /bin/sh -c with the system grep in the
     worktree, streaming output. Own process group per command; on timeout, or
     when the call exits by an exception, the whole group is SIGKILLed
@@ -295,6 +325,7 @@ def run_contract_commands(commands, worktree, pass_fds=(), output=None) -> int:
     iff every command exited 0."""
     env = {k: v for k, v in os.environ.items()
            if k != "BASH_ENV" and not k.startswith("BASH_FUNC_")}
+    env["TEST_SLOT_HELD"] = "1"
     system_grep = shutil.which("grep", path="/usr/bin:/bin")
     stream = {} if output is None else {"stdout": output, "stderr": subprocess.STDOUT}
     out = sys.stdout if output is None else output
