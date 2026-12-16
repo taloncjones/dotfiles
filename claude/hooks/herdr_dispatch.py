@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -47,6 +49,9 @@ SHELL_READY_POLL_SECS = 0.5
 # macOS MAX_CANON: a longer line pasted into a canonical-mode tty is truncated.
 PANE_RUN_MAX_BYTES = 1023
 EXIT_WAIT_MS = 10_000
+PANE_MARKER_ENV = "HERDR_PANE_ID"
+LEFTOVER_WAIT_SECS = 2
+LEFTOVER_POLL_SECS = 0.1
 SETTLE_POLLS = 20
 SETTLE_POLL_SECS = 0.5
 # Wall-clock cap per wait, so a herdr call timing out (10 s each) cannot
@@ -2024,32 +2029,206 @@ def _pane_verdict(task, row, agents, panes, reasons):
     return "close-workspace" if last else "close"
 
 
-def _pane_idle(herdr_cli, pane_id, env):
-    """True only when the pane's foreground pid equals its shell pid.
+def _idle_shell_pid(herdr_cli, pane_id, env):
+    """The pane's shell pid when its foreground is only that shell, else None.
 
     An empty or failed process inspection is unverified, not idle.
     """
     try:
         result = _run_herdr(herdr_cli, ["pane", "process-info", "--pane", pane_id], env=env)
     except DispatchError:
-        return False
+        return None
     info = result.get("process_info") if isinstance(result, dict) else None
     if not isinstance(info, dict):
-        return False
+        return None
     shell_pid = info.get("shell_pid")
     foreground = info.get("foreground_processes")
     if isinstance(shell_pid, bool) or not isinstance(shell_pid, int) or shell_pid < 1:
-        return False
+        return None
     # An empty list is `all([])`-vacuously "idle" but is also herdr's shape
     # for a failed process inspection; a real idle shell reports itself as
     # one foreground entry, never zero.
     if not isinstance(foreground, list) or not foreground:
-        return False
-    return all(isinstance(item, dict) and item.get("pid") == shell_pid for item in foreground)
+        return None
+    if all(isinstance(item, dict) and item.get("pid") == shell_pid for item in foreground):
+        return shell_pid
+    return None
+
+
+def _pane_idle(herdr_cli, pane_id, env):
+    """True only when the pane's foreground pid equals its shell pid."""
+    return _idle_shell_pid(herdr_cli, pane_id, env) is not None
 
 
 def _await_pane_idle(herdr_cli, pane_id, env):
-    return _poll(lambda: _pane_idle(herdr_cli, pane_id, env))
+    """The shell pid from the last idle check, or None if the pane never went idle."""
+    found = []
+    def check():
+        found[:] = [_idle_shell_pid(herdr_cli, pane_id, env)]
+        return found[0] is not None
+    return found[0] if _poll(check) else None
+
+
+def _process_table():
+    """{pid: (ppid, stat, start epoch, command)} for every process."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,lstart=,command="],
+                         capture_output=True, text=True, check=True, timeout=10,
+                         env={**os.environ, "LC_ALL": "C"}).stdout
+    table = {}
+    for line in out.splitlines():
+        words = line.split(None, 8)
+        if len(words) < 9:
+            continue
+        started = time.mktime(time.strptime(" ".join(words[3:8]), "%a %b %d %H:%M:%S %Y"))
+        table[int(words[0])] = (int(words[1]), words[2], started, words[8])
+    return table
+
+
+def _process_environ(pid):
+    """The process's NAME=value entries, or None when unreadable."""
+    try:
+        if sys.platform == "darwin":
+            return _darwin_environ(pid)
+        data = Path(f"/proc/{pid}/environ").read_bytes()
+        return [e.decode(errors="replace") for e in data.split(b"\0") if e]
+    except (OSError, ValueError):
+        return None
+
+
+def _darwin_environ(pid):
+    libc = ctypes.CDLL(None, use_errno=True)
+    size = ctypes.c_int(0)
+    length = ctypes.c_size_t(ctypes.sizeof(size))
+    if libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(size), ctypes.byref(length), None, 0):
+        raise OSError(ctypes.get_errno(), "KERN_ARGMAX")
+    buf = ctypes.create_string_buffer(size.value)
+    length = ctypes.c_size_t(size.value)
+    if libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(length), None, 0):
+        raise OSError(ctypes.get_errno(), "KERN_PROCARGS2")
+    data = buf.raw[:length.value]
+    argc = int.from_bytes(data[:4], sys.byteorder)
+    rest = data[4:]
+    # exec path, NUL padding, argc argv strings, then environment up to an empty entry
+    rest = rest[rest.index(b"\0"):].lstrip(b"\0")
+    entries = []
+    for item in rest.split(b"\0")[argc:]:
+        if not item:
+            break
+        entries.append(item.decode(errors="replace"))
+    return entries
+
+
+def _marker_value(pid, environs):
+    """The pid's PANE_MARKER_ENV value, or None; reads each environment once."""
+    if pid not in environs:
+        environs[pid] = _process_environ(pid)
+    prefix = PANE_MARKER_ENV + "="
+    for entry in environs[pid] or ():
+        if entry.startswith(prefix):
+            return entry[len(prefix):]
+    return None
+
+
+def _leftover_targets(pane_id, keep_root, started_before, table):
+    """{pid: (start epoch, command)} of the pane's marked processes and their descendants."""
+    children = {}
+    for pid, (ppid, _, _, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    # The keep_root subtree is excluded; a herdr process only blocks itself and
+    # the walk through it (the herdr server is every pane's ancestor).
+    off_limits = {pid for pid, row in table.items()
+                  if row[3].split()[0].rsplit("/", 1)[-1] == "herdr"}
+    stack = [keep_root] if keep_root is not None else []
+    while stack:
+        pid = stack.pop()
+        if pid not in off_limits:
+            off_limits.add(pid)
+            stack.extend(children.get(pid, ()))
+    ancestor = os.getpid()
+    while ancestor in table and ancestor not in off_limits:
+        off_limits.add(ancestor)
+        ancestor = table[ancestor][0]
+    environs = {}
+    live = [pid for pid in table if not table[pid][1].startswith("Z")]
+    marks = {pid: _marker_value(pid, environs) for pid in live}
+    # Another pane's process and everything above it is a pane host, never a leftover.
+    for pid, mark in marks.items():
+        while mark not in (None, pane_id) and pid in table and pid not in off_limits:
+            off_limits.add(pid)
+            pid = table[pid][0]
+    roots = [pid for pid in live if pid not in off_limits and marks[pid] == pane_id
+             and (started_before is None or table[pid][2] + 2 <= started_before)]
+    targets, stack = {}, list(roots)
+    while stack:
+        pid = stack.pop()
+        if pid in targets or pid in off_limits or pid not in marks:
+            continue
+        targets[pid] = (table[pid][2], table[pid][3])
+        stack.extend(children.get(pid, ()))
+    return targets
+
+
+def _still_alive(targets, refused):
+    """Targets (minus refused) still running with the identity recorded at selection."""
+    table = _process_table()
+    return {pid: ident for pid, ident in targets.items()
+            if pid not in refused and pid in table and not table[pid][1].startswith("Z")
+            and (table[pid][2], table[pid][3]) == ident}
+
+
+def _wait_gone(targets, refused):
+    deadline = time.monotonic() + LEFTOVER_WAIT_SECS
+    alive = _still_alive(targets, refused)
+    while alive and time.monotonic() < deadline:
+        time.sleep(LEFTOVER_POLL_SECS)
+        alive = _still_alive(targets, refused)
+    return alive
+
+
+def _signal_all(targets, refused, *signals):
+    for pid in targets:
+        for sig in signals:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                refused.add(pid)
+                break
+
+
+def stop_pane_leftovers(pane_id, keep_root=None, started_before=None):
+    """Stop live processes a pane started that are no longer under its shell.
+
+    Marked by the pane's HERDR_PANE_ID plus their descendants; SIGCONT and
+    SIGTERM, then SIGKILL for survivors. Returns only the non-empty keys of
+    {stopped, still_running: [{pid, command}], leftover_scan: failed|own-pane}.
+    Never raises.
+    """
+    if os.environ.get(PANE_MARKER_ENV) == pane_id:
+        return {"leftover_scan": "own-pane"}
+    targets, alive, refused, failed = {}, {}, set(), False
+    try:
+        targets = _leftover_targets(pane_id, keep_root, started_before, _process_table())
+        alive = dict(targets)
+        _signal_all(targets, refused, signal.SIGCONT, signal.SIGTERM)
+        alive = _wait_gone(targets, refused)
+        if alive:
+            _signal_all(alive, refused, signal.SIGKILL)
+            alive = _wait_gone(alive, refused)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        failed = True
+    running = {pid: targets[pid] for pid in targets if pid in alive or pid in refused}
+    report = {}
+    gone = sorted(set(targets) - set(running))
+    if gone:
+        report["stopped"] = [{"pid": pid, "command": targets[pid][1]} for pid in gone]
+    if running:
+        report["still_running"] = [{"pid": pid, "command": running[pid][1]}
+                                   for pid in sorted(running)]
+    if failed:
+        report["leftover_scan"] = "failed"
+    return report
 
 
 def outgoing_identity(herdr_cli, pane_id, adopted, lease_pid, env):
@@ -2563,6 +2742,8 @@ def _settle_index(herdr_cli, task_path, task, index, reasons, workspace_id, env)
     row = task["workers"][index]
     reason = reasons(index)
     base = {"launch_id": row.get("launch_id"), "reason": reason}
+    started_before = time.time()
+    shell_pid = None
     if reason is None or not _nonempty_str_row(row):
         return {**base, "status": "not-settled"}
     state, record = _row_agent(herdr_cli, row, env)
@@ -2592,7 +2773,7 @@ def _settle_index(herdr_cli, task_path, task, index, reasons, workspace_id, env)
         # The agent never actually exited; keep the pane rather than close
         # one whose agent is still working.
         pane = "kept-occupied"
-    elif closing and not _await_pane_idle(herdr_cli, row["pane_id"], env):
+    elif closing and not (shell_pid := _await_pane_idle(herdr_cli, row["pane_id"], env)):
         # No registered agent is live, but an untracked live process (the
         # user's own shell command) could still occupy the pane.
         pane = "kept-occupied"
@@ -2620,7 +2801,30 @@ def _settle_index(herdr_cli, task_path, task, index, reasons, workspace_id, env)
     status = ("exit-incomplete"
               if agent == "still-live" and pane not in ("closed", "workspace-closed")
               else "settled")
-    return {**base, "status": status, "agent": agent, "pane": pane}
+    leftovers = _settle_leftovers(herdr_cli, workspace_id, row, agent, pane, shell_pid,
+                                  started_before, env)
+    return {**base, "status": status, "agent": agent, "pane": pane, **leftovers}
+
+
+def _settle_leftovers(herdr_cli, workspace_id, row, agent, pane, shell_pid, started_before, env):
+    """Stop the row pane's leftover processes when settle closed it, found it gone,
+    or itself exited the agent of a kept pane that is now agent-free and idle."""
+    pane_id = row["pane_id"]
+    if pane in ("closed", "workspace-closed"):
+        return stop_pane_leftovers(pane_id, keep_root=shell_pid)
+    if pane == "absent":
+        return stop_pane_leftovers(pane_id)
+    if pane in ("kept-last-pane", "kept-shared", "kept-unsettled") and agent == "exited":
+        try:
+            agents, _ = _snapshot(herdr_cli, workspace_id, env)
+        except DispatchError:
+            return {}
+        if any(_malformed_agent(a) or a.get("pane_id") == pane_id for a in agents):
+            return {}
+        idle_pid = _idle_shell_pid(herdr_cli, pane_id, env)
+        if idle_pid is not None:
+            return stop_pane_leftovers(pane_id, keep_root=idle_pid, started_before=started_before)
+    return {}
 
 
 def _nonempty_str_row(row):

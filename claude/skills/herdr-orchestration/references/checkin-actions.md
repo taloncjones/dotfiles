@@ -47,6 +47,17 @@ row's agent is never judged by `agent list`. Before closing, settle waits
 for the pane's foreground to return to its shell. Each wait takes about 10
 seconds, or about 20 when herdr is slow.
 
+After settle closes a pane, finds it already gone (`pane: absent`), or exits
+the agent of a kept pane that is now agent-free with an idle shell, it stops
+that pane's leftover processes: every live process whose environment holds
+the pane's `HERDR_PANE_ID`, plus their descendants, receives SIGCONT and
+SIGTERM, then SIGKILL after 2 seconds. A kept pane is cleaned only by the
+call that exited its agent, and only for processes that started before that
+call began. Settle never touches the pane shell's own tree, `herdr`
+processes, other panes, or the caller's own pane. The row result gains
+`stopped` and `still_running` (lists of `pid` and `command`) and
+`leftover_scan` (`failed` or `own-pane`) only when they are non-empty.
+
 ## stale-review-reset
 
 `stale-review-reset` also fires for a `completed` task pinned at HEAD: a
