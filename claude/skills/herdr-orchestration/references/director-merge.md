@@ -41,7 +41,7 @@ section 4; `<ship_ws>` is the ship row's `workspace_id`; report non-`settled`.
    `CHANGES`: `write-task` `changes-requested` (carrying every field; name the gate
    report in the note) and follow the changes-requested repair path; the repair moves HEAD and the handoff
    turns `stale`. A `CHANGES` repair needs no ask; an infrastructure-lost `INCOMPLETE`
-   re-runs without asking; any other `INCOMPLETE`: surface it; a human
+   re-runs without asking; an `INCOMPLETE` from red CI is repaired like `CHANGES`; any other `INCOMPLETE`: surface it; a human
    re-gate request writes `ship_launch_id: null`. Rules: `references/auto-actions.md`.
 1. `APPROVE`: write `gh pr view <n> --json number,state,isDraft,mergeable,headRefOid,baseRefName,baseRefOid,statusCheckRollup`
    and `gh repo view --json nameWithOwner,defaultBranchRef` to the

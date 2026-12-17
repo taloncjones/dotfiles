@@ -418,13 +418,13 @@ Review runs in the task workspace, but each revision gets a fresh agent and
 strict launch identity. Late emissions from superseded attempts are rejected
 under the owner transaction. Never infer a valid verdict from an idle pane.
 
-Report per-task status, workspace, latest note, and recommended next action.
+Report per-task status, workspace, latest note, recommended next action.
 
 ## 5. Review dispatch (on confirmed `completed`) -- per revision, at most one
 
 Read `references/review-dispatch.md` before a `dispatch-review`, `accept-light`,
 `confirm-review` or `changes-requested` action and before reading a reviewer's
-completion record. Its step 3 deadline timer stays here:
+completion record (`Blocking: n>0`: repair unasked, `auto-actions.md`). Its step 3 deadline timer stays here:
 
    **Deadline timer.** Right after the dispatch, and at every preflight,
    run `python3 "$CORE" review-deadlines --repo-slug <slug>`. For each
@@ -448,6 +448,7 @@ after `reviewed`.
 Read `references/director-merge.md` before any merge and, in every repository,
 before applying the stale-verdict rule: merge authority, the recovery pass, the
 gate settle and merge steps 0-7.
+Step 0 repairs `CHANGES` unasked.
 
 ## 7. Worker-created panes (self-managed)
 

@@ -15070,6 +15070,49 @@ assert c.next_line({}, facts, ctx) == ("  next: read references/ship-step.md (Sh
                                        "then dispatch-gate --phase ship"), c.next_line({}, facts, ctx)
 PY
 
+check "next: blocking findings print auto-repair, advisories keep the ask" <<PY
+$LOAD
+ctx = {"repo_slug": "slug-x", "repo_path": "/r", "runtime": "claude", "personal": False,
+       "session": "S", "fence": 7}
+facts = {"task_id": "td-a", "action": "changes-requested", "head": "abcdef0123" + "0" * 30,
+         "ws": "w1", "repair_auto": True}
+line = c.next_line({}, facts, ctx)
+assert line.startswith("  next: read references/auto-actions.md") and "(auto-repair)" in line, line
+facts["action"] = "ship"
+line = c.next_line({}, facts, ctx)
+assert "(auto-repair)" in line, line
+facts.update(action="changes-requested", repair_auto=False)
+assert c.next_line({}, facts, ctx).startswith("  next: ask Review at abcdef0"), c.next_line({}, facts, ctx)
+facts["action"] = "ship"
+assert c.next_line({}, facts, ctx).startswith("  next: read references/ship-step.md"), c.next_line({}, facts, ctx)
+PY
+
+check "checkin_facts: repair_auto follows the review record's blocking count" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+def facts_for(blocking):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "review-dispatched", "base_sha": head,
+            "worktree": repo, "review_head_sha": head,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "review", "workspace_id": "w2"}]}
+    review = {"task_id": "PROJ-1", "workspace_id": "w2", "phase": "review",
+              "outcome": "changes-requested", "reviewed_head_sha": head, "blocking_count": blocking}
+    open(os.path.join(rd, "tasks", "PROJ-1.review.json"), "w").write(json.dumps(review))
+    poll = {"live": {"w1": "done", "w2": "done"}, "known": {"w1", "w2"}, "worktrees": {}, "agents": {}}
+    return c.checkin_facts(rd, task, poll, c.state_root().parent)
+blocking, advisory = facts_for(1), facts_for(0)
+assert blocking["action"] == "changes-requested" and blocking["repair_auto"] is True, blocking
+assert advisory["action"] == "changes-requested" and advisory["repair_auto"] is False, advisory
+PY
+
 check "next: output is checkin output plus next lines" <<'PY'
 import os, re, subprocess
 exec(open(os.environ["BRIEF_FIXTURE"]).read())

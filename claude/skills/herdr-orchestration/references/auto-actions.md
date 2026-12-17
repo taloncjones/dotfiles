@@ -107,8 +107,23 @@ HEAD, and ask when any file is outside scope.
 The exhausted `co-review --fix` budget rule (section 5) covers only that
 budget. A herdr stop-after-gate ship run never spends it.
 
-A task-local review `changes-requested` verdict (no verifier) keeps today's
-handling.
+### Severity routes the action
+
+Blocking or major findings are repaired without asking: a task-local review
+`changes-requested` record whose findings header says `Blocking: <n>` with n
+above 0, a co-review `CHANGES` blocker, and an `INCOMPLETE` caused by red CI
+or a reproduced defect. `next` prints `next: read ... (auto-repair)` for the
+first two. Record a director decision note naming the findings file, render
+the repair brief (review-dispatch.md step 6), launch the repair worker, then
+re-review and re-gate as usual.
+
+- Medium finding: ask once.
+- Low finding or advisory (`Blocking: 0`): file or extend a follow-up todo by
+  default. Fold it into a repair only when the repair is already happening
+  and the fix is a few lines. `next` keeps its ask line.
+- Ask instead when the finding sends the task back to design, the repair
+  changes scope or a frozen PRD decision, or the same blocker survives two
+  repair rounds.
 
 ## Doc-rule actions
 
@@ -239,7 +254,8 @@ It adds no merge authority: the ship gate and the merge prompt are unchanged.
 
 A work-repository merge, a person-aimed post, a Jira write, a force push, a
 lease takeover, a findings-digest mismatch, an unreproduced advisory, a
-task-local review `changes-requested` verdict, a contract re-pin on a
+task-local review `changes-requested` verdict with `Blocking: 0` or a
+finding that returns the task to design, a contract re-pin on a
 fast-path or mech task, a contract re-pin with no named evidence, a marker
 the post guard refuses, and the `verify-contract` exit 4 integrity halt with
 its resume ask (Contract re-pin).
