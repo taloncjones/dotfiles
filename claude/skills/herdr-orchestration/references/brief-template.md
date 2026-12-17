@@ -52,6 +52,21 @@ text. They are private; read them before starting and do not edit them:
 Verification contract: `<contract_path>` (untracked and ignored; do not edit
 or commit it).
 ```
+Added only when `plan_artifacts` holds `kind: mock` entries (review briefs use `mocks-review`).
+```brief:mocks
+## Approved mocks
+The owner approved these mocks; they are the design to build. Open every file
+before building (Read for images; Read or a browser for HTML):
+<mock-lines>
+A deviation needs a `needs_design` pause, never a silent change. A worker that
+fans out to Workflow sub-workers passes these paths to every sub-worker that
+builds UI.
+```
+```brief:mocks-review
+## Approved mocks
+The owner approved these mocks. Open every file and check the build against them:
+<mock-lines>
+```
 ```brief:workspace
 ## Workspace
 - Branch: <branch>
@@ -363,6 +378,13 @@ reference (path and SHA-256, `kind: spec`) as `plan_artifacts` in the plan
 record -- the frozen contract copy is the director's recovery source and is
 not listed. The controller records the same reference in the task before
 `confirm-plan`. Do NOT write implementation code.
+```
+Added to a plan brief only when the focus file names `docs/superpowers/mocks/` paths.
+```brief:mocks-plan
+## Approved mocks
+The owner approved the mocks named in the task text. Freeze each with the
+co-review artifact helper (`--kind mock`) and list it beside the PRD in
+`--plan-artifacts` (`kind: mock`); `confirm-plan` needs both lists equal.
 ```
 ```brief:close-plan
 ## Close

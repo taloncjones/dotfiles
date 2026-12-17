@@ -125,10 +125,12 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 # Frozen artifact kinds: repository-relative root and required suffix. The
 # contract is the herdr verification contract (untracked, git-ignored); its
 # frozen copy is the recovery source when the worktree copy is lost.
+MOCK_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".html", ".svg", ".pdf")
 ARTIFACT_ROOTS = {
     "plan": ("docs/superpowers/plans", ".md"),
     "spec": ("docs/superpowers/specs", ".md"),
     "contract": ("claude/contracts", ".json"),
+    "mock": ("docs/superpowers/mocks", MOCK_SUFFIXES),
 }
 
 
@@ -674,14 +676,16 @@ def artifact(args: argparse.Namespace) -> dict[str, Any]:
     if not valid_task_id(args.task_id):
         raise ReviewError("task id is invalid")
     candidate, relative = safe_relative_path(repo, args.path)
-    allowed, suffix = ARTIFACT_ROOTS[args.kind]
+    allowed, suffixes = ARTIFACT_ROOTS[args.kind]
+    suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
+    suffix = candidate.suffix.lower() if args.kind == "mock" else candidate.suffix
     if (
         not relative.startswith(f"{allowed}/")
-        or candidate.suffix != suffix
+        or suffix not in suffixes
         or not candidate.is_file()
     ):
         raise ReviewError(
-            f"{args.kind} must be an existing {suffix} file under {allowed}"
+            f"{args.kind} must be an existing {'/'.join(suffixes)} file under {allowed}"
         )
     content = candidate.read_bytes()
     context = repository_context(repo)

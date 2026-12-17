@@ -86,6 +86,27 @@ misses a rule, or any doubt, refuses the `direct` kickoff; offer it as raw.
 or commit the contract. Then run the Contract pinning steps below unchanged,
 and note the fast path in the director queue log.
 
+Approved mocks (standing owner rule): when the owner approved mocks or
+screenshots in chat, the director saves them under `docs/superpowers/mocks/`
+in the worktree. Freeze a PNG screenshot beside any HTML mock, since relative
+assets are not frozen.
+
+- PRD path: name each mock source path in the plan focus file, and record
+  the same paths on the task as `expected_mocks` (a list; `write-task`). The
+  plan brief then gains an `Approved mocks` block and the planner freezes each
+  with `review.py artifact --kind mock` and lists it beside the spec in its
+  plan record's `--plan-artifacts`. Do not edit the task's `plan_artifacts`;
+  `confirm-plan` requires the task and plan record lists to match, every mock
+  to be a frozen copy with an image or design suffix and a matching digest,
+  and the mocks' source paths to equal `expected_mocks` exactly, with no
+  duplicate source or digest. The dispatch advance action
+  renders the implement brief after `confirm-plan`.
+- Fast path (no plan record): the director freezes each mock and lists it in
+  the task's `plan_artifacts` (`kind: mock`) before the implement launch.
+
+`render-brief` then gives every implement, lead, repair and review brief the
+mock paths. A hand-filled brief adds the `brief:mocks` block itself.
+
 - **Mech item** -- a human-designated mechanical task (`kick off <item> as
 mech [max-turns <int>] [budget <number>]`, or todo frontmatter `tier: mech`
   with optional `mech_max_turns` / `mech_max_budget_usd`; instruction values

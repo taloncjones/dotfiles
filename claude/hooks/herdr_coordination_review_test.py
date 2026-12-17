@@ -599,6 +599,78 @@ class ReviewRegressions(unittest.TestCase):
                             base_sha=head, plan_artifacts=refs)
                 self.assertEqual(core.is_plan_completed(task, done, head, "w1", account), expected)
 
+    def test_plan_with_mock_confirms_only_when_task_and_record_lists_match(self):
+        self.claim()
+        account = self.root / "account"
+        launch = account / "herdr-orch/repo/artifacts/td-a/L1"
+        launch.mkdir(parents=True)
+
+        def ref(kind, name):
+            path = launch / name
+            path.write_text(f"reviewed {name}\n")
+            return {"kind": kind, "path": str(path),
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+        spec, mock = ref("spec", "prd.md"), ref("mock", "mock-1.png")
+        head = "a" * 40
+        row = {"phase": "plan", "runtime": "claude", "launch_id": "L1",
+               "workspace_id": "w1", "pane_id": "w1:p1", "source_head_sha": head}
+        task = {"task_id": "td-a", "repo_slug": "repo", "base_sha": head, "workers": [row]}
+        done = dict(row, task_id="td-a", outcome="completed", head_sha=head, base_sha=head)
+        both = dict(done, plan_artifacts=[spec, mock])
+        self.assertTrue(core.is_plan_completed(dict(task, plan_artifacts=[spec, mock]), both, head, "w1", account))
+        self.assertTrue(core.is_plan_completed(task, both, head, "w1", account))
+        spec_only = dict(done, plan_artifacts=[spec])
+        self.assertFalse(core.is_plan_completed(dict(task, plan_artifacts=[spec, mock]), spec_only, head, "w1", account))
+
+    def test_plan_mock_entries_get_the_kind_suffix_and_expected_count_checks(self):
+        self.claim()
+        account = self.root / "account"
+        launch = account / "herdr-orch/repo/artifacts/td-a/L1"
+        launch.mkdir(parents=True)
+
+        def ref(kind, name):
+            path = launch / name
+            path.write_text(f"reviewed {name}\n")
+            return {"kind": kind, "path": str(path),
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+        spec, mock = ref("spec", "prd.md"), ref("mock", "mock-1.png")
+        head = "a" * 40
+        row = {"phase": "plan", "runtime": "claude", "launch_id": "L1",
+               "workspace_id": "w1", "pane_id": "w1:p1", "source_head_sha": head}
+        task = {"task_id": "td-a", "repo_slug": "repo", "base_sha": head, "workers": [row]}
+        done = dict(row, task_id="td-a", outcome="completed", head_sha=head, base_sha=head)
+
+        def confirms(refs, **extra):
+            return core.is_plan_completed(dict(task, plan_artifacts=refs, **extra),
+                                          dict(done, plan_artifacts=refs), head, "w1", account)
+
+        self.assertTrue(confirms([spec, mock]))
+        self.assertFalse(confirms([spec, ref("mock", "mock-notes.txt")]))
+        self.assertFalse(confirms([dict(spec, kind="mock")]))
+        self.assertFalse(confirms([spec, dict(spec, kind="mock")]))
+        def sourced(name, source):
+            made = ref("mock", name)
+            return dict(made, source={"repo_id": "canonical", "path": source, "sha256": made["sha256"]})
+
+        a, b = sourced("mock-a.png", "docs/a.png"), sourced("mock-b.png", "docs/b.png")
+        both = ["docs/a.png", "docs/b.png"]
+        self.assertTrue(confirms([spec, a, b], expected_mocks=both))
+        self.assertTrue(confirms([spec, b, a], expected_mocks=both))
+        self.assertFalse(confirms([spec, a], expected_mocks=both))
+        # Duplicate mock, second freeze of the same source, stale substitute.
+        self.assertFalse(confirms([spec, a, a], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, sourced("mock-a2.png", "docs/a.png")], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, sourced("old-v1.png", "docs/old-v1.png")], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, b], expected_mocks=["docs/a.png"]))
+        # Malformed expected_mocks is refused, not ignored.
+        for bad in ("docs/a.png", [""], [3], [None], {"a": 1}, None):
+            self.assertFalse(confirms([spec, a], expected_mocks=bad), bad)
+        # PRD path: the task list is unset, so the planner's own list is all there is.
+        self.assertFalse(core.is_plan_completed(
+            dict(task, expected_mocks=["a.png"]), dict(done, plan_artifacts=[spec]), head, "w1", account))
+
     def test_plan_artifacts_fall_back_to_the_correlated_plan_completion(self):
         self.claim()
         account = self.root / "account"

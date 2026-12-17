@@ -12,6 +12,7 @@ import contextvars
 import datetime
 import fcntl
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -841,6 +842,11 @@ BRIEF_PHASES = {
 }
 
 
+# Phases that render a mock section when the task holds `kind: mock` artifacts.
+BRIEF_MOCK_PLAN_MARK = "docs/superpowers/mocks/"
+BRIEF_MOCK_BLOCKS = {"implement": "mocks", "lead": "mocks", "repair": "mocks", "review": "mocks-review"}
+
+
 def brief_blocks(text):
     """The template's `brief:<name>` fenced blocks, by name."""
     blocks = {}
@@ -1176,6 +1182,10 @@ def render_brief(rd, record, ns, repo_root):
             _require(not re.search(r"[\r\n]", record[key]), f"task record {key} holds a line break; a ship brief refuses it")
     blocks = brief_blocks(BRIEF_TEMPLATE_PATH.read_text(encoding="utf-8"))
     needed = (*spec["blocks"], spec["lessons"], "lessons", "opt-in-granted", "opt-in-withheld")
+    if ns.phase in BRIEF_MOCK_BLOCKS:
+        needed += (BRIEF_MOCK_BLOCKS[ns.phase],)
+    if ns.phase == "plan":
+        needed += ("mocks-plan",)
     if ns.phase == "ship":
         needed += ("ship-tier-full", "ship-tier-auto", "ship-tier-delta")
     missing = [name for name in needed if name not in blocks]
@@ -1197,6 +1207,12 @@ def render_brief(rd, record, ns, repo_root):
     if spec["todo"]:
         _require(bool(focus or todo), f"phase {ns.phase} needs the todo body or --focus-file")
     artifacts = [a for a in record.get("plan_artifacts") or [] if isinstance(a, dict)]
+    mocks = [a for a in artifacts if a.get("kind") == "mock"]
+    for mock in mocks:
+        _require(frozen_ref_ok(mock, rd, rd / "artifacts" / task_id),
+                 f"mock {mock.get('path')} is not a frozen mock under this task's artifacts "
+                 "with a matching sha256; freeze it with review.py artifact --kind mock")
+    artifacts = [a for a in artifacts if a.get("kind") != "mock"]
     config = read_config(rd)
     values = {
         "agent-name": agent, "task_id": task_id, "repo_slug": ns.repo_slug,
@@ -1215,6 +1231,7 @@ def render_brief(rd, record, ns, repo_root):
         "no-workflow-flag": " --no-workflow" if ns.no_workflow else "",
         "artifact-lines": "\n".join(f"- {a.get('kind')}: {a.get('path')} (sha256 {a.get('sha256')})"
                                     for a in artifacts) or "- none recorded",
+        "mock-lines": "\n".join(f"- {m.get('path')} (sha256 {m.get('sha256')})" for m in mocks),
         "contract_path": record.get("contract_path") or "none pinned",
         "account_payload": str(rd),
         "findings_path": str(rd / "artifacts" / task_id / "review-<launch_id>" / "findings.md"),
@@ -1236,6 +1253,10 @@ def render_brief(rd, record, ns, repo_root):
     values["lessons-step"] = _brief_fill(blocks[spec["lessons"]] + " " + blocks["lessons"],
                                          dict(values, phase=tag_phase))
     names = [BRIEF_LEAD_BLOCKS.get(n, n) if ns.phase == "lead" else n for n in spec["blocks"]]
+    if mocks and ns.phase in BRIEF_MOCK_BLOCKS:
+        names.insert(names.index("artifacts") + 1, BRIEF_MOCK_BLOCKS[ns.phase])
+    if ns.phase == "plan" and BRIEF_MOCK_PLAN_MARK in focus:
+        names.insert(names.index("plan-produce") + 1, "mocks-plan")
     text = "\n\n".join(_brief_fill(blocks[name], values).rstrip("\n") if ns.phase == "lead"
                         else _brief_fill(blocks[name], values) for name in names)
     exempt = BRIEF_WORKER_FIELDS if ns.phase == "lead" else BRIEF_WORKER_FIELDS - BRIEF_LEAD_FIELDS
@@ -4178,6 +4199,46 @@ def plan_record_matches(task, done, head_sha, workspace) -> bool:
             and attempt_matches(task, done, "plan", workspace))
 
 
+@functools.lru_cache(maxsize=1)
+def _mock_suffixes():
+    return _co_review_module("review").MOCK_SUFFIXES
+
+
+def frozen_ref_ok(ref, root, task_root, expected_metadata=None, repo_id=None) -> bool:
+    """One frozen artifact reference: kind, containment, suffix and digest.
+
+    A mock must also carry an image or design suffix, so the PRD cannot pass
+    as one. `expected_metadata` (with `repo_id`) checks `task` and `source` when given.
+    """
+    if not isinstance(ref, dict):
+        return False
+    name, digest = ref.get("path"), ref.get("sha256")
+    if not isinstance(name, str) or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        return False
+    path = coordination.payload_path(name)
+    if not Path(name).is_absolute() or ".." in Path(name).parts or (path != root and root not in path.parents):
+        return False
+    try:
+        relative = path.relative_to(task_root)
+    except ValueError:
+        return False
+    # The helper's launch directory may be reserved before dispatch and
+    # need not equal the worker launch ID. It must be one safe component.
+    if len(relative.parts) != 2 or not valid_task_id(relative.parts[0]):
+        return False
+    if ref.get("kind") == "mock" and path.suffix not in _mock_suffixes():
+        return False
+    if expected_metadata is not None:
+        if "task" in ref and (not isinstance(ref["task"], dict) or any(ref["task"].get(key) != value for key, value in expected_metadata.items())):
+            return False
+        if "source" in ref and (not isinstance(ref["source"], dict) or ref["source"].get("repo_id") != repo_id or ref["source"].get("sha256") != digest):
+            return False
+    try:
+        return hashlib.sha256(read_payload_bytes(path)).hexdigest() == digest
+    except (OSError, ValueError):
+        return False
+
+
 def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
     """Confirm the current planning milestone using immutable private artifacts."""
     if not plan_record_matches(task, done, head_sha, workspace):
@@ -4192,7 +4253,7 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
     if any(not isinstance(ref, dict) for ref in artifacts):
         return False
     # One PRD (kind spec); a legacy spec+plan pair still confirms.
-    kinds = [ref.get("kind") for ref in artifacts]
+    kinds = [ref.get("kind") for ref in artifacts if ref.get("kind") != "mock"]
     if kinds.count("spec") != 1 or kinds.count("plan") > 1 or len(kinds) != kinds.count("spec") + kinds.count("plan"):
         return False
     root = coordination.payload_path(payload_root)
@@ -4218,29 +4279,19 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
         "repo_id": repo_id,
         "account_id": selected["scope"]["account_id"] if selected else coordination.account_id_for_root(account_root),
     }
-    for ref in artifacts:
-        name, digest = ref.get("path"), ref.get("sha256")
-        if not isinstance(name, str) or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+    if any(not frozen_ref_ok(ref, root, task_root, expected_metadata, repo_id) for ref in artifacts):
+        return False
+    # The director names mock sources in the plan focus; the frozen mocks must
+    # cover exactly those source paths, each once.
+    mocks = [ref for ref in artifacts if ref.get("kind") == "mock"]
+    sources = [(ref.get("source") or {}).get("path") for ref in mocks]
+    if len(set(sources)) != len(sources) or len({ref["sha256"] for ref in mocks}) != len(mocks):
+        return False
+    if "expected_mocks" in task:
+        expected = task["expected_mocks"]
+        if not isinstance(expected, list) or any(not isinstance(item, str) or not item for item in expected):
             return False
-        path = coordination.payload_path(name)
-        if not Path(name).is_absolute() or ".." in Path(name).parts or (path != root and root not in path.parents):
-            return False
-        try:
-            relative = path.relative_to(task_root)
-        except ValueError:
-            return False
-        # The helper's launch directory may be reserved before dispatch and
-        # need not equal the worker launch ID. It must be one safe component.
-        if len(relative.parts) != 2 or not valid_task_id(relative.parts[0]):
-            return False
-        if "task" in ref and (not isinstance(ref["task"], dict) or any(ref["task"].get(key) != value for key, value in expected_metadata.items())):
-            return False
-        if "source" in ref and (not isinstance(ref["source"], dict) or ref["source"].get("repo_id") != repo_id or ref["source"].get("sha256") != digest):
-            return False
-        try:
-            if hashlib.sha256(read_payload_bytes(path)).hexdigest() != digest:
-                return False
-        except (OSError, ValueError):
+        if sorted(sources, key=str) != sorted(expected):
             return False
     return True
 
