@@ -94,7 +94,8 @@ assets are not frozen.
   plan record's `--plan-artifacts`. Do not edit the task's `plan_artifacts`;
   `confirm-plan` requires the task and plan record lists to match, every mock
   to be a frozen copy with an image or design suffix and a matching digest,
-  and at least `len(expected_mocks)` mock entries. The dispatch advance action
+  and the mocks' source paths to equal `expected_mocks` exactly, with no
+  duplicate source or digest. The dispatch advance action
   renders the implement brief after `confirm-plan`.
 - Fast path (no plan record): the director freezes each mock and lists it in
   the task's `plan_artifacts` (`kind: mock`) before the implement launch.

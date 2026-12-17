@@ -4281,11 +4281,18 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
     }
     if any(not frozen_ref_ok(ref, root, task_root, expected_metadata, repo_id) for ref in artifacts):
         return False
-    # The director names mock sources in the plan focus; a planner that froze
-    # fewer mocks than expected must not confirm.
-    expected = task.get("expected_mocks")
-    if isinstance(expected, list) and len(expected) > sum(1 for ref in artifacts if ref.get("kind") == "mock"):
+    # The director names mock sources in the plan focus; the frozen mocks must
+    # cover exactly those source paths, each once.
+    mocks = [ref for ref in artifacts if ref.get("kind") == "mock"]
+    sources = [(ref.get("source") or {}).get("path") for ref in mocks]
+    if len(set(sources)) != len(sources) or len({ref["sha256"] for ref in mocks}) != len(mocks):
         return False
+    if "expected_mocks" in task:
+        expected = task["expected_mocks"]
+        if not isinstance(expected, list) or any(not isinstance(item, str) or not item for item in expected):
+            return False
+        if sorted(sources, key=str) != sorted(expected):
+            return False
     return True
 
 

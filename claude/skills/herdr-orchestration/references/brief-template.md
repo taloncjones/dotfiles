@@ -58,7 +58,9 @@ Added only when `plan_artifacts` holds `kind: mock` entries (review briefs use `
 The owner approved these mocks; they are the design to build. Open every file
 before building (Read for images; Read or a browser for HTML):
 <mock-lines>
-A deviation needs a `needs_design` pause, never a silent change.
+A deviation needs a `needs_design` pause, never a silent change. A worker that
+fans out to Workflow sub-workers passes these paths to every sub-worker that
+builds UI.
 ```
 ```brief:mocks-review
 ## Approved mocks

@@ -840,7 +840,8 @@ beside them; `render-brief` hands them to implement, lead, repair and review bri
 `render-brief` and `confirm-plan` refuse a mock that is not a frozen copy under
 the task's artifacts with an allowed suffix and a matching `sha256`. The optional
 task field `expected_mocks` (list of source paths the director named in the plan
-focus) makes `confirm-plan` refuse a plan record with fewer mock entries.
+focus) makes `confirm-plan` refuse a plan record unless its mocks' source paths equal
+the list exactly (no duplicate source or digest); a malformed list is refused.
 `confirm-plan` verifies hashes, selected payload containment, and current
 attempt identity. It does not require HEAD ahead of base. Implementation
 completion requires its own current HEAD/base/contract gates.

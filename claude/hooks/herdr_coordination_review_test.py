@@ -650,8 +650,23 @@ class ReviewRegressions(unittest.TestCase):
         self.assertFalse(confirms([spec, ref("mock", "mock-notes.txt")]))
         self.assertFalse(confirms([dict(spec, kind="mock")]))
         self.assertFalse(confirms([spec, dict(spec, kind="mock")]))
-        self.assertTrue(confirms([spec, mock], expected_mocks=["docs/superpowers/mocks/a.png"]))
-        self.assertFalse(confirms([spec], expected_mocks=["docs/superpowers/mocks/a.png"]))
+        def sourced(name, source):
+            made = ref("mock", name)
+            return dict(made, source={"repo_id": "canonical", "path": source, "sha256": made["sha256"]})
+
+        a, b = sourced("mock-a.png", "docs/a.png"), sourced("mock-b.png", "docs/b.png")
+        both = ["docs/a.png", "docs/b.png"]
+        self.assertTrue(confirms([spec, a, b], expected_mocks=both))
+        self.assertTrue(confirms([spec, b, a], expected_mocks=both))
+        self.assertFalse(confirms([spec, a], expected_mocks=both))
+        # Duplicate mock, second freeze of the same source, stale substitute.
+        self.assertFalse(confirms([spec, a, a], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, sourced("mock-a2.png", "docs/a.png")], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, sourced("old-v1.png", "docs/old-v1.png")], expected_mocks=both))
+        self.assertFalse(confirms([spec, a, b], expected_mocks=["docs/a.png"]))
+        # Malformed expected_mocks is refused, not ignored.
+        for bad in ("docs/a.png", [""], [3], [None], {"a": 1}, None):
+            self.assertFalse(confirms([spec, a], expected_mocks=bad), bad)
         # PRD path: the task list is unset, so the planner's own list is all there is.
         self.assertFalse(core.is_plan_completed(
             dict(task, expected_mocks=["a.png"]), dict(done, plan_artifacts=[spec]), head, "w1", account))

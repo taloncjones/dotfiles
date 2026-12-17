@@ -61,6 +61,13 @@ p = subprocess.run(["python3", REVIEW, "artifact", "--repo", repo, "--kind", "mo
                     "--runtime", "claude"], capture_output=True, text=True)
 assert p.returncode != 0, "a .txt file must not freeze as a mock"
 
+# 1b. --kind spec matches its suffix exactly: .MD is refused.
+open(os.path.join(mock_dir, "PRD.MD"), "w").write("# prd\n")
+p = subprocess.run(["python3", REVIEW, "artifact", "--repo", repo, "--kind", "spec",
+                    "--path", "docs/superpowers/mocks/PRD.MD", "--task-id", "td-mock-x",
+                    "--runtime", "claude"], capture_output=True, text=True)
+assert p.returncode != 0, "an .MD file must not freeze as a spec"
+
 # 2. render-brief: a task with mocks names each mock in implement, repair and review briefs.
 import importlib.util
 spec = importlib.util.spec_from_file_location("core", CORE)
