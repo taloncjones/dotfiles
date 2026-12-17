@@ -673,8 +673,10 @@ key, and `reprompt --binding` calls those verbs.
 are set at kickoff.
 
 `auto_repairs` counts repair rounds. `write-task` owns it: +1 when status
-enters `changes-requested`, reset to 0 when status becomes `reviewed`,
-inherited otherwise. At 2, `next` stops printing auto-repair.
+enters `changes-requested`, reset to 0 when status becomes `merged`,
+inherited otherwise (a `reviewed` write keeps it). At 2, `next` stops
+printing auto-repair on both the review and the ship leg. `reset-task`
+refuses the key; a non-integer value counts as the limit.
 
 `ship_launch_id` is the ship launch the director pinned at dispatch (only
 its handoff counts). `teardown_blocked` is the reason a director teardown

@@ -5173,7 +5173,7 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
             (review_correlates and not reviewed and review.get("outcome") == "changes-requested"
              and type(review.get("blocking_count")) is int and review["blocking_count"] > 0
              or _pinned_ship_changes(rd, tid, task))
-            and task.get("auto_repairs", 0) < AUTO_REPAIR_LIMIT),
+            and _auto_repairs_left(task)),
         "done_outcome": (done.get("outcome")
                          if done and latest and done_phase in DESCENDANT_PHASES
                          and not stop_recorded
@@ -5353,12 +5353,18 @@ def _pinned_ship_changes(rd, task_id, task):
                 and h.get("head_sha") == task.get("review_head_sha"))
 
 
+def _auto_repairs_left(task) -> bool:
+    """True while the repair counter is a valid int below the limit."""
+    count = task.get("auto_repairs", 0)
+    return type(count) is int and count < AUTO_REPAIR_LIMIT
+
+
 def apply_auto_repairs(rec, prior) -> None:
-    """Count repair rounds: +1 on entering changes-requested, 0 on reviewed."""
+    """Count repair rounds: +1 on entering changes-requested, 0 on merged."""
     prior_rec = prior if isinstance(prior, dict) else {}
     count = prior_rec.get("auto_repairs", 0)
     count = count if type(count) is int and count >= 0 else 0
-    if rec.get("status") == "reviewed":
+    if rec.get("status") == "merged":
         count = 0
     elif rec.get("status") == "changes-requested" and prior_rec.get("status") != "changes-requested":
         count += 1
@@ -8703,6 +8709,7 @@ def _main(argv=None) -> int:
         _require(RETIRED_REVIEWS_KEY not in rec,
                  "a reset opens with no retired review launches")
         _require("reset_from" not in rec, "reset_from is set by the verb")
+        _require("auto_repairs" not in rec, "auto_repairs is written only by write-task")
         _require(REVIEW_CARRY_KEY not in rec, "review_carry is written only by carry-review")
         _require(LIGHT_ACCEPT_KEY not in rec, "light_accept is written only by accept-light")
         _require(rec.get("dev_tier", "full") == "full", 'dev_tier may only be "full"')
