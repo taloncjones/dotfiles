@@ -2118,19 +2118,33 @@ def _darwin_environ(pid):
     return entries
 
 
+def _session_of(pid):
+    return os.getsid(pid)
+
+
 def _marker_value(pid, environs):
-    """The pid's PANE_MARKER_ENV value, or None; reads each environment once."""
+    """(readable, PANE_MARKER_ENV value or None); reads each environment once.
+
+    An empty or unreadable environment is not readable: it proves nothing
+    about which pane owns the process.
+    """
     if pid not in environs:
         environs[pid] = _process_environ(pid)
     prefix = PANE_MARKER_ENV + "="
     for entry in environs[pid] or ():
         if entry.startswith(prefix):
-            return entry[len(prefix):]
-    return None
+            return True, entry[len(prefix):]
+    return bool(environs[pid]), None
 
 
 def _leftover_targets(pane_id, keep_root, started_before, table):
-    """{pid: (start epoch, command)} of the pane's marked processes and their descendants."""
+    """({pid: (start epoch, command)}, {pid: (command, reason)}) for the pane.
+
+    Targets: readable-environment processes marked with the pane's id, plus
+    their descendants, all still in the pane shell's session. Anything that
+    cannot be proven the pane's (unreadable environment, detached session) is
+    skipped, never targeted.
+    """
     children = {}
     for pid, (ppid, _, _, _) in table.items():
         children.setdefault(ppid, []).append(pid)
@@ -2152,28 +2166,59 @@ def _leftover_targets(pane_id, keep_root, started_before, table):
     live = [pid for pid in table if not table[pid][1].startswith("Z")]
     marks = {pid: _marker_value(pid, environs) for pid in live}
     # Another pane's process and everything above it is a pane host, never a leftover.
-    for pid, mark in marks.items():
+    for pid, (_, mark) in marks.items():
         while mark not in (None, pane_id) and pid in table and pid not in off_limits:
             off_limits.add(pid)
             pid = table[pid][0]
-    roots = [pid for pid in live if pid not in off_limits and marks[pid] == pane_id
+    # The pane's session: the shell's own, else (shell gone) any session whose
+    # leader no longer runs.
+    pane_sid = None
+    if keep_root is not None:
+        try:
+            pane_sid = _session_of(keep_root)
+        except OSError:
+            pane_sid = keep_root
+
+    def in_pane_session(pid):
+        try:
+            sid = _session_of(pid)
+        except OSError:
+            return False
+        return sid == pane_sid if pane_sid is not None else sid not in table
+
+    roots = [pid for pid in live if pid not in off_limits and marks[pid] == (True, pane_id)
              and (started_before is None or table[pid][2] + 2 <= started_before)]
-    targets, stack = {}, list(roots)
+    targets, skipped, stack = {}, {}, list(roots)
     while stack:
         pid = stack.pop()
-        if pid in targets or pid in off_limits or pid not in marks:
+        if pid in targets or pid in skipped or pid in off_limits or pid not in marks:
             continue
-        targets[pid] = (table[pid][2], table[pid][3])
-        stack.extend(children.get(pid, ()))
-    return targets
+        if not marks[pid][0]:
+            skipped[pid] = (table[pid][3], "unreadable-environment")
+        elif not in_pane_session(pid):
+            skipped[pid] = (table[pid][3], "detached-session")
+        else:
+            targets[pid] = (table[pid][2], table[pid][3])
+            stack.extend(children.get(pid, ()))
+    return targets, skipped
+
+
+def _start_time(pid):
+    """The pid's start epoch from ps, or None when it is gone."""
+    out = subprocess.run(["ps", "-ww", "-o", "lstart=", "-p", str(pid)],
+                         capture_output=True, text=True, timeout=10,
+                         env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+    if not out:
+        return None
+    return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y"))
 
 
 def _still_alive(targets, refused):
-    """Targets (minus refused) still running with the identity recorded at selection."""
+    """Targets (minus refused) still running as the process selected, by pid and start time."""
     table = _process_table()
     return {pid: ident for pid, ident in targets.items()
             if pid not in refused and pid in table and not table[pid][1].startswith("Z")
-            and (table[pid][2], table[pid][3]) == ident}
+            and table[pid][2] == ident[0]}
 
 
 def _wait_gone(targets, refused):
@@ -2185,9 +2230,13 @@ def _wait_gone(targets, refused):
     return alive
 
 
-def _signal_all(targets, refused, *signals):
-    for pid in targets:
+def _signal_all(targets, refused, changed, *signals):
+    """Signal each target whose pid still has its selection-time start time."""
+    for pid, (started, _) in targets.items():
         for sig in signals:
+            if _start_time(pid) != started:
+                changed.add(pid)
+                break
             try:
                 os.kill(pid, sig)
             except ProcessLookupError:
@@ -2200,32 +2249,40 @@ def _signal_all(targets, refused, *signals):
 def stop_pane_leftovers(pane_id, keep_root=None, started_before=None):
     """Stop live processes a pane started that are no longer under its shell.
 
-    Marked by the pane's HERDR_PANE_ID plus their descendants; SIGCONT and
-    SIGTERM, then SIGKILL for survivors. Returns only the non-empty keys of
-    {stopped, still_running: [{pid, command}], leftover_scan: failed|own-pane}.
+    Marked by the pane's HERDR_PANE_ID (readable environment only) plus their
+    descendants, in the pane's session; SIGCONT and SIGTERM, then SIGKILL for
+    survivors, each signal only to a pid whose start time still matches the
+    selection. Returns only the non-empty keys of {stopped, still_running,
+    skipped: [{pid, command, reason}], leftover_scan: failed|own-pane}.
     Never raises.
     """
     if os.environ.get(PANE_MARKER_ENV) == pane_id:
         return {"leftover_scan": "own-pane"}
-    targets, alive, refused, failed = {}, {}, set(), False
+    targets, skipped, alive, refused, changed, failed = {}, {}, {}, set(), set(), False
     try:
-        targets = _leftover_targets(pane_id, keep_root, started_before, _process_table())
+        targets, skipped = _leftover_targets(pane_id, keep_root, started_before, _process_table())
         alive = dict(targets)
-        _signal_all(targets, refused, signal.SIGCONT, signal.SIGTERM)
-        alive = _wait_gone(targets, refused)
+        _signal_all(targets, refused, changed, signal.SIGCONT, signal.SIGTERM)
+        alive = _wait_gone(targets, refused | changed)
         if alive:
-            _signal_all(alive, refused, signal.SIGKILL)
-            alive = _wait_gone(alive, refused)
+            _signal_all(alive, refused, changed, signal.SIGKILL)
+            alive = _wait_gone(alive, refused | changed)
     except (OSError, subprocess.SubprocessError, ValueError):
         failed = True
     running = {pid: targets[pid] for pid in targets if pid in alive or pid in refused}
     report = {}
-    gone = sorted(set(targets) - set(running))
+    gone = sorted(set(targets) - set(running) - changed)
     if gone:
         report["stopped"] = [{"pid": pid, "command": targets[pid][1]} for pid in gone]
     if running:
         report["still_running"] = [{"pid": pid, "command": running[pid][1]}
                                    for pid in sorted(running)]
+    skips = [{"pid": pid, "command": cmd, "reason": reason}
+             for pid, (cmd, reason) in skipped.items()]
+    skips += [{"pid": pid, "command": targets[pid][1], "reason": "identity-changed"}
+              for pid in changed]
+    if skips:
+        report["skipped"] = sorted(skips, key=lambda item: item["pid"])
     if failed:
         report["leftover_scan"] = "failed"
     return report

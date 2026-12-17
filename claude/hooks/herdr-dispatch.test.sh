@@ -49,6 +49,9 @@ FAIL = 0
 
 def check(name, test):
     global PASS, FAIL
+    # DOTFILES_TEST_ONLY=<regex> runs only the matching cases.
+    if not re.search(os.environ.get("DOTFILES_TEST_ONLY", ""), name):
+        return
     try:
         test()
     except Exception as exc:
@@ -8364,11 +8367,12 @@ def test_close_outgoing_no_exit_when_work_starts_during_the_owner_lock_wait():
 # --- leftovers: stop a pane's leftover processes ---------------------------
 # Spawned with sys.executable so macOS exposes their environment; stdio is
 # detached because an inherited pipe would block the middle process's read.
+# The intermediate leads its own session and exits, so the orphan keeps a
+# session id whose leader is gone, as a closed pane's leftover does.
 LEFTOVER_DETACH = """
 import os, sys
 r, w = os.pipe()
 if os.fork() == 0:
-    os.setsid()
     n = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(n, fd)
@@ -8385,6 +8389,14 @@ LEFTOVER_STOPPED = ("import os, signal, time; signal.signal(signal.SIGTERM, sign
                     "os.kill(os.getpid(), signal.SIGSTOP); time.sleep(120)")
 
 
+def leftover_spawn(code, pane_id):
+    mid = subprocess.run([sys.executable, "-c", LEFTOVER_DETACH, code],
+                         env={**os.environ, herdr_dispatch.PANE_MARKER_ENV: pane_id},
+                         capture_output=True, text=True, timeout=10, start_new_session=True,
+                         stdin=subprocess.DEVNULL)
+    return int(mid.stdout.strip())
+
+
 def leftover_alive(pid):
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
     return bool(out) and not out[0].startswith("Z")
@@ -8397,7 +8409,11 @@ def leftover_wait(pid, alive, secs=5):
     return leftover_alive(pid) == alive
 
 
+REAL_SESSION_OF = os.getsid
+
+
 def leftover_kill_marked(spawned):
+    herdr_dispatch._session_of = REAL_SESSION_OF
     scan = subprocess.run(["ps", "-A", "-ww", "-E", "-o", "pid=,command="],
                           capture_output=True, text=True).stdout
     marked = [int(line.split()[0]) for line in scan.splitlines()
@@ -8445,12 +8461,12 @@ def test_leftovers_a_kept_root_and_its_descendants_survive_while_marked_processe
     marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
     env = {**os.environ, marker: "w9:p2"}
     try:
-        stray = subprocess.Popen([sys.executable, "-c", LEFTOVER_HOLD], env=env, start_new_session=True,
+        stray = subprocess.Popen([sys.executable, "-c", LEFTOVER_HOLD], env=env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         root = subprocess.Popen(
             [sys.executable, "-c",
              "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); time.sleep(120)"],
-            env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+            env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         spawned += [stray.pid, root.pid]
         end = time.time() + 5
@@ -8547,6 +8563,8 @@ def test_leftovers_settle_that_closes_a_pane_stops_its_orphan_and_reports_pid_an
         orphan = int(mid.stdout.strip())
         spawned.append(orphan)
         time.sleep(2.5)  # settle only roots processes that started before it began
+        real_session = herdr_dispatch._session_of
+        herdr_dispatch._session_of = lambda pid: real_session(orphan if pid == 101 else pid)
         result = fx.settle("R")
         assert result["status"] == "settled" and result["pane"] == "closed", result
         assert leftover_wait(orphan, False), result
@@ -8577,6 +8595,8 @@ def test_leftovers_settle_that_keeps_an_idle_agent_free_pane_stops_its_orphan_an
         orphan = int(mid.stdout.strip())
         spawned.append(orphan)
         time.sleep(2.5)
+        real_session = herdr_dispatch._session_of
+        herdr_dispatch._session_of = lambda pid: real_session(orphan if pid == 101 else pid)
         result = fx.settle("I")
         assert result["agent"] == "exited" and result["pane"].startswith("kept"), result
         assert leftover_wait(orphan, False), result
@@ -8612,6 +8632,8 @@ def test_leftovers_sweep_reports_stopped_processes_on_each_row():
             orphans[pane_id] = int(mid.stdout.strip())
             spawned.append(orphans[pane_id])
         time.sleep(2.5)
+        real_session = herdr_dispatch._session_of
+        herdr_dispatch._session_of = lambda pid: real_session(orphans["w1:p2"] if pid == 101 else pid)
         rows = {r["launch_id"]: r for r in fx.sweep()["rows"]}
         assert rows["R"]["pane"] == "closed" and rows[ship["launch_id"]]["pane"] == "absent", rows
         assert [s["pid"] for s in rows["R"]["stopped"]] == [orphans["w1:p2"]], rows
@@ -8671,22 +8693,19 @@ def test_leftovers_a_refused_signal_reports_the_target_under_still_running():
     marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
     real_kill = os.kill
     try:
-        proc = subprocess.Popen([sys.executable, "-c", LEFTOVER_HOLD],
-                                env={**os.environ, marker: "w9:p2"}, start_new_session=True,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
-        spawned.append(proc.pid)
-        assert leftover_wait(proc.pid, True)
+        proc = leftover_spawn(LEFTOVER_HOLD, "w9:p2")
+        spawned.append(proc)
+        assert leftover_wait(proc, True)
         def refuse(pid, sig):
-            if pid == proc.pid:
+            if pid == proc:
                 raise PermissionError(1, "Operation not permitted")
             real_kill(pid, sig)
         os.kill = refuse
         result = herdr_dispatch.stop_pane_leftovers("w9:p2")
         os.kill = real_kill
-        assert [s["pid"] for s in result["still_running"]] == [proc.pid], result
+        assert [s["pid"] for s in result["still_running"]] == [proc], result
         assert "stopped" not in result, result
-        assert leftover_alive(proc.pid), result
+        assert leftover_alive(proc), result
     finally:
         os.kill = real_kill
         leftover_kill_marked(spawned)
@@ -8779,6 +8798,100 @@ def test_leftovers_settle_leaves_a_kept_panes_orphan_alone_when_the_rows_agent_w
     finally:
         leftover_kill_marked(spawned)
         fx.close()
+
+
+def test_leftovers_a_process_with_an_unreadable_environment_is_skipped_never_killed():
+    marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
+    tmp = tempfile.mkdtemp(prefix="leftovers-unreadable.")
+    real = herdr_dispatch._process_environ
+    try:
+        child_pid_file = Path(tmp) / "child.pid"
+        # The marked parent starts a child that belongs to another pane.
+        body = ("import os, subprocess, sys, time\n"
+                "env = dict(os.environ); env[%r] = 'w9:p5'\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], env=env)\n"
+                "open(%r, 'w').write(str(c.pid)); time.sleep(120)" % (marker, str(child_pid_file)))
+        parent = leftover_spawn(body, "w9:p2")
+        blind_root = leftover_spawn(LEFTOVER_HOLD, "w9:p2")
+        spawned += [parent, blind_root]
+        end = time.time() + 5
+        while time.time() < end and not (child_pid_file.exists() and child_pid_file.read_text()):
+            time.sleep(0.05)
+        child = int(child_pid_file.read_text())
+        spawned.append(child)
+        # macOS returns an empty environment for many native binaries.
+        herdr_dispatch._process_environ = lambda pid: [] if pid == child else (
+            None if pid == blind_root else real(pid))
+        result = herdr_dispatch.stop_pane_leftovers("w9:p2")
+        herdr_dispatch._process_environ = real
+        assert leftover_wait(parent, False), result
+        assert leftover_alive(child) and leftover_alive(blind_root), result
+        assert [s["pid"] for s in result["stopped"]] == [parent], result
+        assert [s["pid"] for s in result["skipped"]] == [child], result
+        assert result["skipped"][0]["reason"] == "unreadable-environment", result
+    finally:
+        herdr_dispatch._process_environ = real
+        leftover_kill_marked(spawned)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_leftovers_a_pid_whose_start_time_changed_since_selection_is_not_signalled():
+    spawned = []
+    real = herdr_dispatch._start_time
+    try:
+        orphan = leftover_spawn(LEFTOVER_HOLD, "w9:p2")
+        spawned.append(orphan)
+        assert leftover_wait(orphan, True)
+        # A reused pid reads as a different process by the time of the signal.
+        herdr_dispatch._start_time = lambda pid: 1.0
+        result = herdr_dispatch.stop_pane_leftovers("w9:p2")
+        herdr_dispatch._start_time = real
+        assert leftover_alive(orphan), result
+        assert "stopped" not in result, result
+        assert [(s["pid"], s["reason"]) for s in result["skipped"]] == [(orphan, "identity-changed")], result
+    finally:
+        herdr_dispatch._start_time = real
+        leftover_kill_marked(spawned)
+
+
+def test_leftovers_a_sigterm_survivor_that_re_execs_still_gets_sigkill_and_is_reported_truthfully():
+    spawned = []
+    reexec = ("import os, signal, sys, time\n"
+              "def again(signum, frame):\n"
+              "    os.execv(sys.executable, [sys.executable, '-c', 'import signal, time; "
+              "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])\n"
+              "signal.signal(signal.SIGTERM, again)\n"
+              "time.sleep(120)")
+    try:
+        orphan = leftover_spawn(reexec, "w9:p2")
+        spawned.append(orphan)
+        assert leftover_wait(orphan, True)
+        result = herdr_dispatch.stop_pane_leftovers("w9:p2")
+        assert leftover_wait(orphan, False), ("the survivor was left running", result)
+        assert [s["pid"] for s in result["stopped"]] == [orphan], result
+        assert "still_running" not in result, result
+    finally:
+        leftover_kill_marked(spawned)
+
+
+def test_leftovers_a_process_detached_from_the_pane_session_is_skipped_never_killed():
+    marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
+    try:
+        orphan = leftover_spawn(LEFTOVER_HOLD, "w9:p2")
+        # setsid-style helper: leads its own session, which is still alive.
+        daemon = subprocess.Popen([sys.executable, "-c", LEFTOVER_HOLD],
+                                  env={**os.environ, marker: "w9:p2"}, start_new_session=True,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        spawned += [orphan, daemon.pid]
+        assert leftover_wait(orphan, True)
+        result = herdr_dispatch.stop_pane_leftovers("w9:p2")
+        assert leftover_wait(orphan, False), result
+        assert leftover_alive(daemon.pid), result
+        assert [s["pid"] for s in result["stopped"]] == [orphan], result
+        assert [(s["pid"], s["reason"]) for s in result["skipped"]] == [(daemon.pid, "detached-session")], result
+    finally:
+        leftover_kill_marked(spawned)
 
 
 for name, test in (
@@ -9141,6 +9254,14 @@ for name, test in (
      test_leftovers_a_marked_process_started_after_the_cutoff_is_never_selected),
     ("leftovers: settle leaves a kept pane's orphan alone when the row's agent was already gone",
      test_leftovers_settle_leaves_a_kept_panes_orphan_alone_when_the_rows_agent_was_already_gone),
+    ("leftovers: a process with an unreadable environment is skipped, never killed",
+     test_leftovers_a_process_with_an_unreadable_environment_is_skipped_never_killed),
+    ("leftovers: a pid whose start time changed since selection is not signalled",
+     test_leftovers_a_pid_whose_start_time_changed_since_selection_is_not_signalled),
+    ("leftovers: a SIGTERM survivor that re-execs still gets SIGKILL and is reported truthfully",
+     test_leftovers_a_sigterm_survivor_that_re_execs_still_gets_sigkill_and_is_reported_truthfully),
+    ("leftovers: a process detached from the pane session is skipped, never killed",
+     test_leftovers_a_process_detached_from_the_pane_session_is_skipped_never_killed),
 ):
     check(name, test)
 

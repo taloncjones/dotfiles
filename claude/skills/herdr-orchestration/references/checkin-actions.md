@@ -49,13 +49,21 @@ seconds, or about 20 when herdr is slow.
 
 After settle closes a pane, finds it already gone (`pane: absent`), or exits
 the agent of a kept pane that is now agent-free with an idle shell, it stops
-that pane's leftover processes: every live process whose environment holds
-the pane's `HERDR_PANE_ID`, plus their descendants, receives SIGCONT and
-SIGTERM, then SIGKILL after 2 seconds. A kept pane is cleaned only by the
-call that exited its agent, and only for processes that started before that
-call began. Settle never touches the pane shell's own tree, `herdr`
-processes, other panes, or the caller's own pane. The row result gains
-`stopped` and `still_running` (lists of `pid` and `command`) and
+that pane's leftover processes: every live process whose readable
+environment holds the pane's `HERDR_PANE_ID`, plus their descendants,
+receives SIGCONT and SIGTERM, then SIGKILL after 2 seconds. Selection fails
+safe: a process is signalled only when settle can prove it is the pane's.
+Settle skips a process whose environment is unreadable or empty (macOS hides
+the environment of many native binaries), and a process that detached from
+the pane shell's session (started with `setsid`, or a daemon): shared
+helpers that serve other panes usually detach, so they survive. Before each signal
+settle rechecks the pid's start time and skips a reused pid. A survivor is
+judged by pid and start time, so one that execs or retitles still gets
+SIGKILL. A kept pane is cleaned only by the call that exited its agent, and
+only for processes that started before that call began. Settle never touches
+the pane shell's own tree, `herdr` processes, other panes, or the caller's
+own pane. The row result gains `stopped`, `still_running` and `skipped`
+(lists of `pid` and `command`; `skipped` adds a `reason`) and
 `leftover_scan` (`failed` or `own-pane`) only when they are non-empty.
 
 ## stale-review-reset
