@@ -837,6 +837,10 @@ exactly one `spec` (the PRD) and at most one `plan` (a legacy spec+plan pair), e
 Any number of `mock` entries (approved PNG, JPG, HTML, SVG or PDF designs, frozen
 with `review.py artifact --kind mock` from `docs/superpowers/mocks/`) may sit
 beside them; `render-brief` hands them to implement, lead, repair and review briefs.
+`render-brief` and `confirm-plan` refuse a mock that is not a frozen copy under
+the task's artifacts with an allowed suffix and a matching `sha256`. The optional
+task field `expected_mocks` (list of source paths the director named in the plan
+focus) makes `confirm-plan` refuse a plan record with fewer mock entries.
 `confirm-plan` verifies hashes, selected payload containment, and current
 attempt identity. It does not require HEAD ahead of base. Implementation
 completion requires its own current HEAD/base/contract gates.

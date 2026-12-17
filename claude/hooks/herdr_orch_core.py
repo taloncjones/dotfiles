@@ -12,6 +12,7 @@ import contextvars
 import datetime
 import fcntl
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -1207,6 +1208,10 @@ def render_brief(rd, record, ns, repo_root):
         _require(bool(focus or todo), f"phase {ns.phase} needs the todo body or --focus-file")
     artifacts = [a for a in record.get("plan_artifacts") or [] if isinstance(a, dict)]
     mocks = [a for a in artifacts if a.get("kind") == "mock"]
+    for mock in mocks:
+        _require(frozen_ref_ok(mock, rd, rd / "artifacts" / task_id),
+                 f"mock {mock.get('path')} is not a frozen mock under this task's artifacts "
+                 "with a matching sha256; freeze it with review.py artifact --kind mock")
     artifacts = [a for a in artifacts if a.get("kind") != "mock"]
     config = read_config(rd)
     values = {
@@ -4194,6 +4199,46 @@ def plan_record_matches(task, done, head_sha, workspace) -> bool:
             and attempt_matches(task, done, "plan", workspace))
 
 
+@functools.lru_cache(maxsize=1)
+def _mock_suffixes():
+    return _co_review_module("review").MOCK_SUFFIXES
+
+
+def frozen_ref_ok(ref, root, task_root, expected_metadata=None, repo_id=None) -> bool:
+    """One frozen artifact reference: kind, containment, suffix and digest.
+
+    A mock must also carry an image or design suffix, so the PRD cannot pass
+    as one. `expected_metadata` (with `repo_id`) checks `task` and `source` when given.
+    """
+    if not isinstance(ref, dict):
+        return False
+    name, digest = ref.get("path"), ref.get("sha256")
+    if not isinstance(name, str) or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        return False
+    path = coordination.payload_path(name)
+    if not Path(name).is_absolute() or ".." in Path(name).parts or (path != root and root not in path.parents):
+        return False
+    try:
+        relative = path.relative_to(task_root)
+    except ValueError:
+        return False
+    # The helper's launch directory may be reserved before dispatch and
+    # need not equal the worker launch ID. It must be one safe component.
+    if len(relative.parts) != 2 or not valid_task_id(relative.parts[0]):
+        return False
+    if ref.get("kind") == "mock" and path.suffix not in _mock_suffixes():
+        return False
+    if expected_metadata is not None:
+        if "task" in ref and (not isinstance(ref["task"], dict) or any(ref["task"].get(key) != value for key, value in expected_metadata.items())):
+            return False
+        if "source" in ref and (not isinstance(ref["source"], dict) or ref["source"].get("repo_id") != repo_id or ref["source"].get("sha256") != digest):
+            return False
+    try:
+        return hashlib.sha256(read_payload_bytes(path)).hexdigest() == digest
+    except (OSError, ValueError):
+        return False
+
+
 def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
     """Confirm the current planning milestone using immutable private artifacts."""
     if not plan_record_matches(task, done, head_sha, workspace):
@@ -4234,30 +4279,13 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
         "repo_id": repo_id,
         "account_id": selected["scope"]["account_id"] if selected else coordination.account_id_for_root(account_root),
     }
-    for ref in artifacts:
-        name, digest = ref.get("path"), ref.get("sha256")
-        if not isinstance(name, str) or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
-            return False
-        path = coordination.payload_path(name)
-        if not Path(name).is_absolute() or ".." in Path(name).parts or (path != root and root not in path.parents):
-            return False
-        try:
-            relative = path.relative_to(task_root)
-        except ValueError:
-            return False
-        # The helper's launch directory may be reserved before dispatch and
-        # need not equal the worker launch ID. It must be one safe component.
-        if len(relative.parts) != 2 or not valid_task_id(relative.parts[0]):
-            return False
-        if "task" in ref and (not isinstance(ref["task"], dict) or any(ref["task"].get(key) != value for key, value in expected_metadata.items())):
-            return False
-        if "source" in ref and (not isinstance(ref["source"], dict) or ref["source"].get("repo_id") != repo_id or ref["source"].get("sha256") != digest):
-            return False
-        try:
-            if hashlib.sha256(read_payload_bytes(path)).hexdigest() != digest:
-                return False
-        except (OSError, ValueError):
-            return False
+    if any(not frozen_ref_ok(ref, root, task_root, expected_metadata, repo_id) for ref in artifacts):
+        return False
+    # The director names mock sources in the plan focus; a planner that froze
+    # fewer mocks than expected must not confirm.
+    expected = task.get("expected_mocks")
+    if isinstance(expected, list) and len(expected) > sum(1 for ref in artifacts if ref.get("kind") == "mock"):
+        return False
     return True
 
 

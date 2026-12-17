@@ -678,7 +678,7 @@ def artifact(args: argparse.Namespace) -> dict[str, Any]:
     candidate, relative = safe_relative_path(repo, args.path)
     allowed, suffixes = ARTIFACT_ROOTS[args.kind]
     suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
-    suffix = candidate.suffix.lower()
+    suffix = candidate.suffix.lower() if args.kind == "mock" else candidate.suffix
     if (
         not relative.startswith(f"{allowed}/")
         or suffix not in suffixes

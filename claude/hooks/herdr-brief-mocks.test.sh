@@ -113,6 +113,23 @@ assert "## Approved mocks" in lead, "lead brief lacks the mock block"
 for ref in frozen:
     assert ref["path"] in lead, ref["path"]
 
+# 4b. A mock that is not a frozen copy with a matching digest refuses the render.
+def render_refused(mock):
+    open(task_file, "w").write(json.dumps({**record, "plan_artifacts": [mock]}))
+    p = subprocess.run(["python3", CORE, "render-brief", "--repo-slug", slug, "--repo-path", repo,
+                        "--runtime", "claude", "--task-id", "td-mock-x", "--phase", "implement"],
+                       capture_output=True, text=True)
+    assert p.returncode != 0, mock
+    assert mock["path"] in p.stderr, p.stderr
+good = frozen[0]
+render_refused({"kind": "mock", "path": "/nonexistent/not-frozen.txt", "sha256": "0" * 64})
+src = os.path.join(mock_dir, "screen.png")
+render_refused({"kind": "mock", "path": src, "sha256": hashlib.sha256(png_bytes).hexdigest()})
+render_refused({**good, "sha256": "f" * 64})
+txt = os.path.join(os.path.dirname(good["path"]), "mock-notes.txt")
+open(txt, "w").write("x\n")
+render_refused({"kind": "mock", "path": txt, "sha256": hashlib.sha256(b"x\n").hexdigest()})
+
 # 5. A plan brief gains the freeze-and-list block only when the focus file names mock paths.
 plain_focus = os.path.join(tmp, "plain-focus.md"); open(plain_focus, "w").write("FIXTURE-FOCUS\n")
 mock_focus = os.path.join(tmp, "mock-focus.md")

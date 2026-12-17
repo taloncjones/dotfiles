@@ -87,12 +87,15 @@ screenshots in chat, the director saves them under `docs/superpowers/mocks/`
 in the worktree. Freeze a PNG screenshot beside any HTML mock, since relative
 assets are not frozen.
 
-- PRD path: name each mock source path in the plan focus file. The plan brief
-  then gains an `Approved mocks` block and the planner freezes each with
-  `review.py artifact --kind mock` and lists it beside the spec in its plan
-  record's `--plan-artifacts`. Do not edit the task's `plan_artifacts`;
-  `confirm-plan` requires the task and plan record lists to match, and renders
-  the implement brief in the same call.
+- PRD path: name each mock source path in the plan focus file, and record
+  the same paths on the task as `expected_mocks` (a list; `write-task`). The
+  plan brief then gains an `Approved mocks` block and the planner freezes each
+  with `review.py artifact --kind mock` and lists it beside the spec in its
+  plan record's `--plan-artifacts`. Do not edit the task's `plan_artifacts`;
+  `confirm-plan` requires the task and plan record lists to match, every mock
+  to be a frozen copy with an image or design suffix and a matching digest,
+  and at least `len(expected_mocks)` mock entries. The dispatch advance action
+  renders the implement brief after `confirm-plan`.
 - Fast path (no plan record): the director freezes each mock and lists it in
   the task's `plan_artifacts` (`kind: mock`) before the implement launch.
 
