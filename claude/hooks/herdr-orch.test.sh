@@ -16268,7 +16268,7 @@ assert task_file(fx) == before
 r = write(dict(omitted, review_head_sha="f" * 40, review_carry=task["review_carry"]))
 assert r.returncode == 0, r.stderr
 assert "review_carry" not in json.loads(task_file(fx))
-fresh = {k: v for k, v in task.items() if k != "review_carry"}
+fresh = {k: v for k, v in task.items() if k not in ("review_carry", "auto_repairs")}
 r = cli(fx, "reset-task", "--task-id", "PROJ-1", "--new-task-id", "PROJ-2", "--session", "S",
         "--fence", fx["fence"], "--json", json.dumps(dict(fresh, task_id="PROJ-2", workers=[], review_carry={})))
 assert r.returncode == 2 and "carry-review" in r.stderr, (r.returncode, r.stderr)
