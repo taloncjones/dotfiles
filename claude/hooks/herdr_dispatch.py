@@ -876,6 +876,42 @@ def _refuse_superseding_live_review(base, task, task_id, phase, bound, herdr_cli
             f"or {hatch} and launch again")
 
 
+MEMORY_WAIT_SECS = 240
+MEMORY_POLL_SECS = 10
+
+
+def _read_free_pct() -> int | None:
+    """Percent of memory available (macOS), or None when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "kern.memorystatus_level"],
+            capture_output=True, text=True, timeout=5, check=True,
+        ).stdout
+        return int(out.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _hold_for_memory() -> None:
+    """Wait for free memory to reach the launch floor; refuse if it never does."""
+    try:
+        floor = int(os.environ.get("HERDR_LAUNCH_MIN_FREE_PCT", "10"))
+    except ValueError:
+        floor = 10
+    level = _read_free_pct()
+    if level is None or level >= floor:
+        return
+    print(f"[INFO] memory-short: {level}% free (< {floor}%); waiting to launch",
+          file=sys.stderr)
+    deadline = time.monotonic() + MEMORY_WAIT_SECS
+    while time.monotonic() < deadline:
+        time.sleep(min(MEMORY_POLL_SECS, max(0.0, deadline - time.monotonic())))
+        level = _read_free_pct()
+        if level is None or level >= floor:
+            return
+    raise DispatchError(f"memory-short: {level}% free (< {floor}%)")
+
+
 def launch(
     *,
     repo_slug: str,
@@ -929,6 +965,8 @@ def launch(
         raise DispatchError(
             "start_timeout_ms must be greater than 3000 and at most 300000"
         )
+
+    _hold_for_memory()
 
     child_env = dict(os.environ if env is None else env)
     base_env = dict(child_env)
@@ -2841,6 +2879,7 @@ def advance(*, repo_slug, repo_path, runtime, task_id, session, fence, focus_fil
     """Advance a confirmed plan to its implement launch (references/phase-advance.md)."""
     if not core.valid_task_id(task_id):
         raise DispatchError("invalid task identity")
+    _hold_for_memory()
     child_env, _repository, _scope, rd = _repo_context(
         repo_slug, repo_path, runtime, personal, env, "advance")
     ctx = {"repo_slug": repo_slug, "repo_path": str(repo_path), "runtime": runtime,
@@ -3246,6 +3285,7 @@ def dispatch_gate(*, repo_slug, repo_path, runtime, task_id, session, fence, pha
     gates = {"review": _dispatch_review_gate, "ship": _dispatch_ship_gate}
     if phase not in gates:
         raise DispatchError("dispatch-gate phase must be review or ship")
+    _hold_for_memory()
     child_env, repository, scope, rd = _repo_context(
         repo_slug, repo_path, runtime, personal, env, "dispatch-gate")
     if not Path(focus_file).is_file():
