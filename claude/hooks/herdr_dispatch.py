@@ -876,6 +876,42 @@ def _refuse_superseding_live_review(base, task, task_id, phase, bound, herdr_cli
             f"or {hatch} and launch again")
 
 
+MEMORY_WAIT_SECS = 240
+MEMORY_POLL_SECS = 10
+
+
+def _read_free_pct() -> int | None:
+    """Percent of memory available (macOS), or None when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "kern.memorystatus_level"],
+            capture_output=True, text=True, timeout=5, check=True,
+        ).stdout
+        return int(out.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _hold_for_memory() -> None:
+    """Wait for free memory to reach the launch floor; refuse if it never does."""
+    try:
+        floor = int(os.environ.get("HERDR_LAUNCH_MIN_FREE_PCT", "10"))
+    except ValueError:
+        floor = 10
+    level = _read_free_pct()
+    if level is None or level >= floor:
+        return
+    print(f"[INFO] memory-short: {level}% free (< {floor}%); waiting to launch",
+          file=sys.stderr)
+    deadline = time.monotonic() + MEMORY_WAIT_SECS
+    while time.monotonic() < deadline:
+        time.sleep(min(MEMORY_POLL_SECS, max(0.0, deadline - time.monotonic())))
+        level = _read_free_pct()
+        if level is None or level >= floor:
+            return
+    raise DispatchError(f"memory-short: {level}% free (< {floor}%)")
+
+
 def launch(
     *,
     repo_slug: str,
@@ -929,6 +965,8 @@ def launch(
         raise DispatchError(
             "start_timeout_ms must be greater than 3000 and at most 300000"
         )
+
+    _hold_for_memory()
 
     child_env = dict(os.environ if env is None else env)
     base_env = dict(child_env)
