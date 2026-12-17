@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Run a command under one of N machine-wide test slots (flock lock files).
+
+Usage: test-slot [--] <command...>
+Env: TEST_SLOT_DIR (default ~/.local/state/test-slots), TEST_SLOT_COUNT (2),
+TEST_SLOT_HELD=1 (already holding a slot: run directly),
+TEST_SLOT_WORKERS (2; parallel-worker cap for pytest-xdist and vitest).
+"""
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def slot_dir():
+    return os.environ.get("TEST_SLOT_DIR") or os.path.expanduser("~/.local/state/test-slots")
+
+
+def slot_count():
+    try:
+        return max(1, int(os.environ.get("TEST_SLOT_COUNT", "2")))
+    except ValueError:
+        return 2
+
+
+def cap_workers(env):
+    """Cap parallel test workers in env; a variable already set is kept."""
+    n = env.get("TEST_SLOT_WORKERS") or "2"
+    for name in ("PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS"):
+        env.setdefault(name, n)
+
+
+def try_take(d, n):
+    """Return an open fd holding a slot lock, or None when all are busy."""
+    for i in range(n):
+        fd = os.open(os.path.join(d, f"slot-{i}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue
+        return fd
+    return None
+
+
+def describe_holders(d, n):
+    parts = []
+    for i in range(n):
+        try:
+            with open(os.path.join(d, f"slot-{i}.lock")) as f:
+                line = f.read().strip()
+        except OSError:
+            continue
+        if line:
+            parts.append(line)
+    return f"{n} busy: " + "; ".join(parts)
+
+
+def acquire(label):
+    """Block until a slot is held; returns the fd. Writes the holder line."""
+    d, n = slot_dir(), slot_count()
+    os.makedirs(d, exist_ok=True)
+    fd = try_take(d, n)
+    if fd is None:
+        print(f"[INFO] test-slot: waiting for a slot ({describe_holders(d, n)})",
+              file=sys.stderr, flush=True)
+        while fd is None:
+            time.sleep(2)
+            fd = try_take(d, n)
+    info = f"{os.getpid()} {os.getcwd()} {label[:100]} {time.strftime('%H:%M:%S')}\n"
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, info.encode(), 0)
+    return fd
+
+
+def main(argv):
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        print("usage: test-slot [--] <command...>", file=sys.stderr)
+        return 2
+    env = dict(os.environ)
+    fd = None
+    if env.get("TEST_SLOT_HELD") != "1":
+        try:
+            fd = acquire(" ".join(argv))
+        except OSError as exc:
+            print(f"[WARNING] test-slot: {exc}; running without a slot", file=sys.stderr)
+    env["TEST_SLOT_HELD"] = "1"
+    cap_workers(env)
+    try:
+        proc = subprocess.Popen(argv, env=env)
+    except OSError as exc:
+        print(f"test-slot: {exc}", file=sys.stderr)
+        return 127
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda s, _f: proc.send_signal(s))
+    rc = proc.wait()
+    return 128 - rc if rc < 0 else rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
