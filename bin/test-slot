@@ -30,6 +30,8 @@ def cap_workers(env):
     n = env.get("TEST_SLOT_WORKERS") or "2"
     for name in ("PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS"):
         env.setdefault(name, n)
+    for name in ("VITEST_MIN_THREADS", "VITEST_MIN_FORKS"):
+        env.setdefault(name, "1")
 
 
 def try_take(d, n):
