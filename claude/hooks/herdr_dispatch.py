@@ -2164,14 +2164,15 @@ def _leftover_targets(pane_id, keep_root, started_before, table):
         ancestor = table[ancestor][0]
     environs = {}
     live = [pid for pid in table if not table[pid][1].startswith("Z")]
+    live_leaders = set(live)
     marks = {pid: _marker_value(pid, environs) for pid in live}
     # Another pane's process and everything above it is a pane host, never a leftover.
     for pid, (_, mark) in marks.items():
         while mark not in (None, pane_id) and pid in table and pid not in off_limits:
             off_limits.add(pid)
             pid = table[pid][0]
-    # The pane's session: the shell's own, else (shell gone) any session whose
-    # leader no longer runs.
+    # A process is in the pane when it shares the shell's session or its session
+    # leader is gone or a zombie; only a live foreign leader marks it detached.
     pane_sid = None
     if keep_root is not None:
         try:
@@ -2184,7 +2185,7 @@ def _leftover_targets(pane_id, keep_root, started_before, table):
             sid = _session_of(pid)
         except OSError:
             return False
-        return sid == pane_sid if pane_sid is not None else sid not in table
+        return sid == pane_sid or sid not in live_leaders
 
     roots = [pid for pid in live if pid not in off_limits and marks[pid] == (True, pane_id)
              and (started_before is None or table[pid][2] + 2 <= started_before)]
@@ -2234,7 +2235,10 @@ def _signal_all(targets, refused, changed, *signals):
     """Signal each target whose pid still has its selection-time start time."""
     for pid, (started, _) in targets.items():
         for sig in signals:
-            if _start_time(pid) != started:
+            current = _start_time(pid)
+            if current is None:
+                break
+            if current != started:
                 changed.add(pid)
                 break
             try:

@@ -8457,6 +8457,29 @@ def test_leftovers_a_detached_stopped_grandchild_that_ignores_sigterm_is_killed_
         leftover_kill_marked(spawned)
 
 
+def test_leftovers_a_dead_leader_session_orphan_is_stopped_when_a_kept_root_is_in_another_session():
+    marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
+    try:
+        mid = subprocess.run([sys.executable, "-c", LEFTOVER_DETACH, LEFTOVER_STOPPED],
+                             env={**os.environ, marker: "w9:p2"}, capture_output=True, text=True,
+                             timeout=10, start_new_session=True, stdin=subprocess.DEVNULL)
+        orphan = int(mid.stdout.strip())
+        spawned.append(orphan)
+        shell = subprocess.Popen([sys.executable, "-c", LEFTOVER_HOLD], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        spawned.append(shell.pid)
+        assert leftover_wait(orphan, True)
+        assert os.getsid(orphan) != os.getsid(shell.pid)
+        result = herdr_dispatch.stop_pane_leftovers("w9:p2", keep_root=shell.pid)
+        assert leftover_wait(orphan, False), result
+        assert [s["pid"] for s in result["stopped"]] == [orphan], result
+        assert "skipped" not in result, result
+        assert leftover_alive(shell.pid), result
+    finally:
+        leftover_kill_marked(spawned)
+
+
 def test_leftovers_a_kept_root_and_its_descendants_survive_while_marked_processes_outside_it_stop():
     marker, spawned = herdr_dispatch.PANE_MARKER_ENV, []
     env = {**os.environ, marker: "w9:p2"}
@@ -8571,6 +8594,7 @@ def test_leftovers_settle_that_closes_a_pane_stops_its_orphan_and_reports_pid_an
         assert [s["pid"] for s in result["stopped"]] == [orphan], result
         assert result["stopped"][0]["command"], result
     finally:
+        herdr_dispatch._session_of = REAL_SESSION_OF
         leftover_kill_marked(spawned)
         fx.close()
 
@@ -8603,6 +8627,7 @@ def test_leftovers_settle_that_keeps_an_idle_agent_free_pane_stops_its_orphan_an
         assert [s["pid"] for s in result["stopped"]] == [orphan], result
         assert not [c for c in fx.calls() if c[:2] == ["pane", "close"]], fx.calls()
     finally:
+        herdr_dispatch._session_of = REAL_SESSION_OF
         leftover_kill_marked(spawned)
         fx.close()
 
@@ -8641,6 +8666,7 @@ def test_leftovers_sweep_reports_stopped_processes_on_each_row():
         assert all(leftover_wait(pid, False) for pid in orphans.values()), rows
         assert "stopped" not in rows["I"], rows
     finally:
+        herdr_dispatch._session_of = REAL_SESSION_OF
         leftover_kill_marked(spawned)
         fx.close()
 
@@ -9262,6 +9288,8 @@ for name, test in (
      test_leftovers_a_sigterm_survivor_that_re_execs_still_gets_sigkill_and_is_reported_truthfully),
     ("leftovers: a process detached from the pane session is skipped, never killed",
      test_leftovers_a_process_detached_from_the_pane_session_is_skipped_never_killed),
+    ("leftovers: a dead-leader session orphan is stopped when a kept root is in another session",
+     test_leftovers_a_dead_leader_session_orphan_is_stopped_when_a_kept_root_is_in_another_session),
 ):
     check(name, test)
 

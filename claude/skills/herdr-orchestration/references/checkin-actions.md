@@ -55,8 +55,11 @@ receives SIGCONT and SIGTERM, then SIGKILL after 2 seconds. Selection fails
 safe: a process is signalled only when settle can prove it is the pane's.
 Settle skips a process whose environment is unreadable or empty (macOS hides
 the environment of many native binaries), and a process that detached from
-the pane shell's session (started with `setsid`, or a daemon): shared
-helpers that serve other panes usually detach, so they survive. Before each signal
+the pane shell's session whose session leader is still a live process
+(started with `setsid`, or a daemon): shared helpers that serve other panes
+usually detach, so they survive. A process whose session leader has exited
+or is a zombie (a Bash-tool command re-parented to pid 1) counts as the
+pane's and is stopped. Before each signal
 settle rechecks the pid's start time and skips a reused pid. A survivor is
 judged by pid and start time, so one that execs or retitles still gets
 SIGKILL. A kept pane is cleaned only by the call that exited its agent, and
