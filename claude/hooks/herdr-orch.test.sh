@@ -15113,6 +15113,69 @@ assert blocking["action"] == "changes-requested" and blocking["repair_auto"] is 
 assert advisory["action"] == "changes-requested" and advisory["repair_auto"] is False, advisory
 PY
 
+check "checkin_facts: stale review record and the repair counter stop auto-repair" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+def facts_for(reviewed_head=head, retired=False, repairs=0):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "review-dispatched", "base_sha": head,
+            "worktree": repo, "review_head_sha": head, "auto_repairs": repairs,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "review", "workspace_id": "w2", "launch_id": "R1"}]}
+    if retired:
+        task["retired_review_launch_ids"] = ["R1"]
+    review = {"task_id": "PROJ-1", "workspace_id": "w2", "phase": "review", "launch_id": "R1",
+              "outcome": "changes-requested", "reviewed_head_sha": reviewed_head, "blocking_count": 1}
+    open(os.path.join(rd, "tasks", "PROJ-1.review.json"), "w").write(json.dumps(review))
+    poll = {"live": {"w1": "done", "w2": "done"}, "known": {"w1", "w2"}, "worktrees": {}, "agents": {}}
+    return c.checkin_facts(rd, task, poll, c.state_root().parent)
+assert facts_for()["repair_auto"] is True
+assert facts_for(reviewed_head="b" * 40)["repair_auto"] is False
+assert facts_for(retired=True)["repair_auto"] is False
+assert facts_for(repairs=1)["repair_auto"] is True
+assert facts_for(repairs=2)["repair_auto"] is False
+PY
+
+check "repair_auto ship leg follows the pinned handoff, not older rows" <<PY
+$LOAD
+rd = tempfile.mkdtemp()
+pin = "a" * 40
+def put_ship(launch, verdict, head=pin):
+    d = rd + "/artifacts/PROJ-1/ship-" + launch
+    os.makedirs(d, exist_ok=True)
+    open(d + "/ship.json", "w").write(json.dumps(
+        {"task_id": "PROJ-1", "launch_id": launch, "verdict": verdict, "head_sha": head}))
+put_ship("S1", "CHANGES"); put_ship("S2", "APPROVE"); put_ship("S3", "CHANGES", "b" * 40)
+def pinned(launch):
+    task = {"review_head_sha": pin, "ship_launch_id": launch,
+            "workers": [{"phase": "ship", "launch_id": x} for x in ("S1", "S2", "S3")]}
+    return c._pinned_ship_changes(c.Path(rd), "PROJ-1", task)
+assert pinned("S1") is True
+assert pinned("S2") is False
+assert pinned("S3") is False
+assert pinned(None) is False
+PY
+
+check "write-task counter: +1 entering changes-requested, reset on reviewed" <<PY
+$LOAD
+def step(prior, status):
+    rec = {"status": status}
+    c.apply_auto_repairs(rec, prior)
+    return rec
+r = step({}, "review-dispatched"); assert r["auto_repairs"] == 0, r
+r = step(r | {"status": "review-dispatched"}, "changes-requested"); assert r["auto_repairs"] == 1, r
+r = step(r, "changes-requested"); assert r["auto_repairs"] == 1, r
+r = step({"status": "review-dispatched", "auto_repairs": 1}, "changes-requested"); assert r["auto_repairs"] == 2, r
+r = step(r, "reviewed"); assert r["auto_repairs"] == 0, r
+PY
+
 check "next: output is checkin output plus next lines" <<'PY'
 import os, re, subprocess
 exec(open(os.environ["BRIEF_FIXTURE"]).read())

@@ -5171,8 +5171,9 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
         # Blocking findings are repaired without asking (auto-actions.md, Repair).
         "repair_auto": bool(
             (review_correlates and not reviewed and review.get("outcome") == "changes-requested"
-             and type(review.get("blocking_count")) is int and review["blocking_count"] > 0)
-            or ship_changes_at_pin(rd, tid, task)),
+             and type(review.get("blocking_count")) is int and review["blocking_count"] > 0
+             or _pinned_ship_changes(rd, tid, task))
+            and task.get("auto_repairs", 0) < AUTO_REPAIR_LIMIT),
         "done_outcome": (done.get("outcome")
                          if done and latest and done_phase in DESCENDANT_PHASES
                          and not stop_recorded
@@ -5340,6 +5341,28 @@ def ship_handoff_launches(rd, task_id, task):
         if launch_dir is not None and read_ship_handoff(launch_dir, launch) is not None:
             found.add(launch)
     return frozenset(found)
+
+
+AUTO_REPAIR_LIMIT = 2
+
+
+def _pinned_ship_changes(rd, task_id, task):
+    """True when the pinned ship handoff says CHANGES at the review pin."""
+    h = task_ship_handoff(rd, task_id, task)
+    return bool(h and h.get("verdict") == "CHANGES"
+                and h.get("head_sha") == task.get("review_head_sha"))
+
+
+def apply_auto_repairs(rec, prior) -> None:
+    """Count repair rounds: +1 on entering changes-requested, 0 on reviewed."""
+    prior_rec = prior if isinstance(prior, dict) else {}
+    count = prior_rec.get("auto_repairs", 0)
+    count = count if type(count) is int and count >= 0 else 0
+    if rec.get("status") == "reviewed":
+        count = 0
+    elif rec.get("status") == "changes-requested" and prior_rec.get("status") != "changes-requested":
+        count += 1
+    rec["auto_repairs"] = count
 
 
 def ship_changes_at_pin(rd, task_id, task):
@@ -8650,6 +8673,7 @@ def _main(argv=None) -> int:
                 apply_retired_reviews(rec, prior, rec["workers"])
             apply_review_carry(rec, prior)
             apply_light_accept(rec, prior)
+            apply_auto_repairs(rec, prior)
             apply_dev_tier(rec, prior)
             apply_iterate(rec, prior)
             apply_review_dispatch(rec, prior, rec["workers"])

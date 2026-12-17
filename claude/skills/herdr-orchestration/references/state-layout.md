@@ -659,6 +659,7 @@ key, and `reprompt --binding` calls those verbs.
   "contract_sha256": "<64hex>",
   "merge_check": null,
   "ship_launch_id": null,
+  "auto_repairs": 0,
   "teardown_blocked": null,
   "pr_number": null,
   "status": "kickoff|in-progress|blocked|completed|review-dispatched|changes-requested|reviewed|failed|abandoned|merged",
@@ -670,6 +671,10 @@ key, and `reprompt --binding` calls those verbs.
 `title` (Jira summary or todo title) is the label's title source;
 `workspace_id` is the task's own Herdr workspace, the label target. Both
 are set at kickoff.
+
+`auto_repairs` counts repair rounds. `write-task` owns it: +1 when status
+enters `changes-requested`, reset to 0 when status becomes `reviewed`,
+inherited otherwise. At 2, `next` stops printing auto-repair.
 
 `ship_launch_id` is the ship launch the director pinned at dispatch (only
 its handoff counts). `teardown_blocked` is the reason a director teardown
