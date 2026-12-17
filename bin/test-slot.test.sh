@@ -55,5 +55,7 @@ chmod 700 "$tmp/ro"
 # worker cap: default 2, a caller's value is kept
 check "worker cap default" "$(TEST_SLOT_DIR="$tmp/w" env -u PYTEST_XDIST_AUTO_NUM_WORKERS "$slot" sh -c 'echo $PYTEST_XDIST_AUTO_NUM_WORKERS')" 2
 check "worker cap kept" "$(TEST_SLOT_DIR="$tmp/w" PYTEST_XDIST_AUTO_NUM_WORKERS=7 "$slot" sh -c 'echo $PYTEST_XDIST_AUTO_NUM_WORKERS')" 7
+check "vitest min default" "$(TEST_SLOT_DIR="$tmp/w" env -u VITEST_MIN_THREADS -u VITEST_MIN_FORKS "$slot" sh -c 'echo $VITEST_MIN_THREADS$VITEST_MIN_FORKS')" 11
+check "vitest min kept" "$(TEST_SLOT_DIR="$tmp/w" VITEST_MIN_THREADS=3 VITEST_MIN_FORKS=4 "$slot" sh -c 'echo $VITEST_MIN_THREADS$VITEST_MIN_FORKS')" 34
 
 exit $fail
