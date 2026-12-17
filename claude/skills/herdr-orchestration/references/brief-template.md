@@ -144,6 +144,7 @@ Workflow opt-in: withheld for this task
 - Wrap any full-suite or multi-file test run with `test-slot` (for example
   `test-slot uv run pytest`, `test-slot npx vitest run`,
   `test-slot bash bin/dotfiles-tests`); a single focused test needs no slot.
+  A run outside `test-slot` passes an explicit worker cap (`-n 2`, `--maxWorkers=2`).
 - Follow the repo's own AGENTS.md/CLAUDE.md and native skill routing for how the work itself
   gets done (worktree/brainstorm/PRD/review pipeline as applicable).
 ```

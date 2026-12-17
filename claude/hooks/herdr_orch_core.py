@@ -330,6 +330,10 @@ def _run_contract_commands(commands, worktree, pass_fds=(), output=None) -> int:
     env = {k: v for k, v in os.environ.items()
            if k != "BASH_ENV" and not k.startswith("BASH_FUNC_")}
     env["TEST_SLOT_HELD"] = "1"
+    try:
+        _test_slot_module().cap_workers(env)
+    except (AttributeError, OSError, ImportError, SyntaxError):
+        pass
     system_grep = shutil.which("grep", path="/usr/bin:/bin")
     stream = {} if output is None else {"stdout": output, "stderr": subprocess.STDOUT}
     out = sys.stdout if output is None else output

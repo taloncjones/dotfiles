@@ -13785,7 +13785,7 @@ for phrase in ("Keep the turn alive while your own run finishes", "bounded until
 assert "ending your turn ends the run" in mech
 assert "runner_timeout" not in t
 assert "<cmd>" not in t
-assert t.count("\n") <= 745
+assert t.count("\n") <= 746
 assert 'echo "EXIT $?"' not in t
 PY
 
@@ -13824,7 +13824,7 @@ for phrase in ("finished without a hand-back report", "<base_sha>..HEAD",
                "git diff --cached", "self-chosen whole-branch review",
                "close them all before"):
     assert phrase in rules, phrase
-assert t.count("\n") <= 745
+assert t.count("\n") <= 746
 PY
 
 check "render-brief: the template holds every block the phase table names" <<PY
@@ -14642,8 +14642,8 @@ BASE = {
     "routing": "e158010bd379e5cfa3e7663ffc5877d679039ac91d8395e11b045046672b8ecb",
     "opt-in-granted": "1bfeefb45bab429c13ec7373dda0d299eb399d0d1215ed0a3c9409997d5fb4fb",
     "opt-in-withheld": "ee34badbb06428632e063e8ceeaf0d026110e2f9e3d298fcd61aee30b371c25c",
-    # Re-pinned for the test-slot ground rule.
-    "ground-rules": "f2544ab313caf2ef079e224f0dc2a02e4335a6f09df8196cd05a99c3c1a95c73",
+    # Re-pinned for the test-slot ground rules (queue, worker cap).
+    "ground-rules": "ea7c8d5ece25b2cb1fd5d28091bd360e5ab9d1e7da7ee9685984b3278033e7ce",
     # Re-pinned for the <full-suite-step> token on step 1 (review-tiers change).
     "close-implement": "5bc8ac092b5ae3d37d89952e756b03a9f3b6c4de1cd8cfefffd79d35132b306f",
     "intro-plan": "eecb08256a316d7d2b5dcbb28485ac3363b415f76d4d60350b1dc237a6c58d13",

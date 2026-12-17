@@ -3,7 +3,8 @@
 
 Usage: test-slot [--] <command...>
 Env: TEST_SLOT_DIR (default ~/.local/state/test-slots), TEST_SLOT_COUNT (2),
-TEST_SLOT_HELD=1 (already holding a slot: run directly).
+TEST_SLOT_HELD=1 (already holding a slot: run directly),
+TEST_SLOT_WORKERS (2; parallel-worker cap for pytest-xdist and vitest).
 """
 import fcntl
 import os
@@ -22,6 +23,13 @@ def slot_count():
         return max(1, int(os.environ.get("TEST_SLOT_COUNT", "2")))
     except ValueError:
         return 2
+
+
+def cap_workers(env):
+    """Cap parallel test workers in env; a variable already set is kept."""
+    n = env.get("TEST_SLOT_WORKERS") or "2"
+    for name in ("PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS"):
+        env.setdefault(name, n)
 
 
 def try_take(d, n):
@@ -81,6 +89,7 @@ def main(argv):
         except OSError as exc:
             print(f"[WARNING] test-slot: {exc}; running without a slot", file=sys.stderr)
     env["TEST_SLOT_HELD"] = "1"
+    cap_workers(env)
     try:
         proc = subprocess.Popen(argv, env=env)
     except OSError as exc:

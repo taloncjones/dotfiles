@@ -52,4 +52,8 @@ TEST_SLOT_DIR="$tmp/ro/slots" "$slot" -- sh -c 'exit 5' 2>"$tmp/ro.err"; check "
 check "unwritable warns" "$(grep -c 'running without a slot' "$tmp/ro.err")" 1
 chmod 700 "$tmp/ro"
 
+# worker cap: default 2, a caller's value is kept
+check "worker cap default" "$(TEST_SLOT_DIR="$tmp/w" env -u PYTEST_XDIST_AUTO_NUM_WORKERS "$slot" sh -c 'echo $PYTEST_XDIST_AUTO_NUM_WORKERS')" 2
+check "worker cap kept" "$(TEST_SLOT_DIR="$tmp/w" PYTEST_XDIST_AUTO_NUM_WORKERS=7 "$slot" sh -c 'echo $PYTEST_XDIST_AUTO_NUM_WORKERS')" 7
+
 exit $fail
