@@ -4645,6 +4645,10 @@ def next_line(task, facts, ctx):
     if facts.get("repair_auto") and action in ("changes-requested", "ship"):
         return ("  next: read references/auto-actions.md (Repair) (auto-repair): note the findings "
                 "file, render the repair brief, launch, then re-review and re-gate")
+    if action == "ship" and facts.get("ship_changes"):
+        head7 = (facts.get("head") or "unknown")[:7]
+        return (f"  next: ask Ship gate at {head7} requested changes after two repair "
+                "rounds: repair again, or return the task to design?")
     if kind != "run":
         head7 = (facts.get("head") or "unknown")[:7]
         text = template.format(head7=head7, ws=facts.get("ws"),
@@ -5169,6 +5173,7 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
         "dead_launch": dead and latest["launch_id"], "dead_pane": dead and latest["pane_id"],
         "ship_pending": ship_pending(task),
         # Blocking findings are repaired without asking (auto-actions.md, Repair).
+        "ship_changes": bool(_pinned_ship_changes(rd, tid, task)),
         "repair_auto": bool(
             (review_correlates and not reviewed and review.get("outcome") == "changes-requested"
              and type(review.get("blocking_count")) is int and review["blocking_count"] > 0

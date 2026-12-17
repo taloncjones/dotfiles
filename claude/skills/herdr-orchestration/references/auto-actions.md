@@ -129,7 +129,7 @@ step 6), launch the repair worker, then re-review and re-gate as usual.
   enters `changes-requested`, reset to 0 only when status becomes `merged`.
   A `reviewed` write keeps the count, so a task-local `CHANGES`, a repair, an
   approval and then a ship `CHANGES` counts 2. At 2 `next` prints the ask line
-  again, on the review leg and on the ship leg.
+  again, on the review leg and, for a pinned ship `CHANGES`, on the ship leg.
 
 ## Doc-rule actions
 
@@ -263,6 +263,6 @@ lease takeover, a findings-digest mismatch, an unreproduced advisory, a
 task-local review `changes-requested` verdict with `Blocking: 0`, a medium
 finding, a finding that returns the task to design, a repair that changes
 scope or a frozen PRD decision, a blocker that survives two repair rounds, a
-contract re-pin on a fast-path or mech task, a contract re-pin with no named evidence, a marker
-the post guard refuses, and the `verify-contract` exit 4 integrity halt with
-its resume ask (Contract re-pin).
+contract re-pin on a fast-path or mech task, a contract re-pin with no named
+evidence, a marker the post guard refuses, and the `verify-contract` exit 4
+integrity halt with its resume ask (Contract re-pin).

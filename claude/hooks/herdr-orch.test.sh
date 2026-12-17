@@ -15084,8 +15084,11 @@ line = c.next_line({}, facts, ctx)
 assert "(auto-repair)" in line, line
 facts.update(action="changes-requested", repair_auto=False)
 assert c.next_line({}, facts, ctx).startswith("  next: ask Review at abcdef0"), c.next_line({}, facts, ctx)
-facts["action"] = "ship"
+facts.update(action="ship", ship_changes=False)
 assert c.next_line({}, facts, ctx).startswith("  next: read references/ship-step.md"), c.next_line({}, facts, ctx)
+facts["ship_changes"] = True
+assert c.next_line({}, facts, ctx) == ("  next: ask Ship gate at abcdef0 requested changes after two "
+                                       "repair rounds: repair again, or return the task to design?"), c.next_line({}, facts, ctx)
 PY
 
 check "checkin_facts: repair_auto follows the review record's blocking count" <<PY
@@ -15213,6 +15216,16 @@ assert prior["auto_repairs"] == 5, prior
 assert fired[:1] == [True] and fired[-1] is False, fired
 assert ship_facts(2)[1]["repair_auto"] is False
 assert ship_facts(1)[1]["repair_auto"] is True
+t, f = ship_facts(2)
+line = c.next_line(t, f, {})
+assert line.startswith("  next: ask Ship gate at ") and "two repair rounds" in line, line
+t, f = ship_facts(1)
+assert "(auto-repair)" in c.next_line(t, f, {})
+open(d + "/ship.json", "w").write(json.dumps(
+    {"task_id": "PROJ-1", "launch_id": "S1", "verdict": "APPROVE", "head_sha": head}))
+t, f = ship_facts(2)
+assert f["ship_changes"] is False
+assert c.next_line(t, f, {}).startswith("  next: read references/ship-step.md"), c.next_line(t, f, {})
 PY
 
 check "checkin_facts: a non-int auto_repairs asks instead of raising" <<PY
