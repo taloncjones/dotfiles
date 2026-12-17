@@ -841,6 +841,10 @@ BRIEF_PHASES = {
 }
 
 
+# Phases that render a mock section when the task holds `kind: mock` artifacts.
+BRIEF_MOCK_BLOCKS = {"implement": "mocks", "lead": "mocks", "repair": "mocks", "review": "mocks-review"}
+
+
 def brief_blocks(text):
     """The template's `brief:<name>` fenced blocks, by name."""
     blocks = {}
@@ -1176,6 +1180,8 @@ def render_brief(rd, record, ns, repo_root):
             _require(not re.search(r"[\r\n]", record[key]), f"task record {key} holds a line break; a ship brief refuses it")
     blocks = brief_blocks(BRIEF_TEMPLATE_PATH.read_text(encoding="utf-8"))
     needed = (*spec["blocks"], spec["lessons"], "lessons", "opt-in-granted", "opt-in-withheld")
+    if ns.phase in BRIEF_MOCK_BLOCKS:
+        needed += (BRIEF_MOCK_BLOCKS[ns.phase],)
     if ns.phase == "ship":
         needed += ("ship-tier-full", "ship-tier-auto", "ship-tier-delta")
     missing = [name for name in needed if name not in blocks]
@@ -1197,6 +1203,8 @@ def render_brief(rd, record, ns, repo_root):
     if spec["todo"]:
         _require(bool(focus or todo), f"phase {ns.phase} needs the todo body or --focus-file")
     artifacts = [a for a in record.get("plan_artifacts") or [] if isinstance(a, dict)]
+    mocks = [a for a in artifacts if a.get("kind") == "mock"]
+    artifacts = [a for a in artifacts if a.get("kind") != "mock"]
     config = read_config(rd)
     values = {
         "agent-name": agent, "task_id": task_id, "repo_slug": ns.repo_slug,
@@ -1215,6 +1223,7 @@ def render_brief(rd, record, ns, repo_root):
         "no-workflow-flag": " --no-workflow" if ns.no_workflow else "",
         "artifact-lines": "\n".join(f"- {a.get('kind')}: {a.get('path')} (sha256 {a.get('sha256')})"
                                     for a in artifacts) or "- none recorded",
+        "mock-lines": "\n".join(f"- {m.get('path')} (sha256 {m.get('sha256')})" for m in mocks),
         "contract_path": record.get("contract_path") or "none pinned",
         "account_payload": str(rd),
         "findings_path": str(rd / "artifacts" / task_id / "review-<launch_id>" / "findings.md"),
@@ -1236,6 +1245,8 @@ def render_brief(rd, record, ns, repo_root):
     values["lessons-step"] = _brief_fill(blocks[spec["lessons"]] + " " + blocks["lessons"],
                                          dict(values, phase=tag_phase))
     names = [BRIEF_LEAD_BLOCKS.get(n, n) if ns.phase == "lead" else n for n in spec["blocks"]]
+    if mocks and ns.phase in BRIEF_MOCK_BLOCKS:
+        names.insert(names.index("artifacts") + 1, BRIEF_MOCK_BLOCKS[ns.phase])
     text = "\n\n".join(_brief_fill(blocks[name], values).rstrip("\n") if ns.phase == "lead"
                         else _brief_fill(blocks[name], values) for name in names)
     exempt = BRIEF_WORKER_FIELDS if ns.phase == "lead" else BRIEF_WORKER_FIELDS - BRIEF_LEAD_FIELDS
@@ -4192,7 +4203,7 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
     if any(not isinstance(ref, dict) for ref in artifacts):
         return False
     # One PRD (kind spec); a legacy spec+plan pair still confirms.
-    kinds = [ref.get("kind") for ref in artifacts]
+    kinds = [ref.get("kind") for ref in artifacts if ref.get("kind") != "mock"]
     if kinds.count("spec") != 1 or kinds.count("plan") > 1 or len(kinds) != kinds.count("spec") + kinds.count("plan"):
         return False
     root = coordination.payload_path(payload_root)

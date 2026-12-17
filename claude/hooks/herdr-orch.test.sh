@@ -13785,7 +13785,7 @@ for phrase in ("Keep the turn alive while your own run finishes", "bounded until
 assert "ending your turn ends the run" in mech
 assert "runner_timeout" not in t
 assert "<cmd>" not in t
-assert t.count("\n") <= 746
+assert t.count("\n") <= 760  # +14 lines for the mocks and mocks-review blocks
 assert 'echo "EXIT $?"' not in t
 PY
 
@@ -13824,7 +13824,7 @@ for phrase in ("finished without a hand-back report", "<base_sha>..HEAD",
                "git diff --cached", "self-chosen whole-branch review",
                "close them all before"):
     assert phrase in rules, phrase
-assert t.count("\n") <= 746
+assert t.count("\n") <= 760  # +14 lines for the mocks and mocks-review blocks
 PY
 
 check "render-brief: the template holds every block the phase table names" <<PY
@@ -14666,7 +14666,7 @@ BASE = {
 }
 for name, digest in BASE.items():
     assert hashlib.sha256(b[name].encode()).hexdigest() == digest, name
-assert set(b) - set(BASE) == {"intro-lead", "lead", "close-lead", "routing-lead", "ground-rules-lead"}, sorted(set(b) - set(BASE))
+assert set(b) - set(BASE) == {"intro-lead", "lead", "close-lead", "routing-lead", "ground-rules-lead", "mocks", "mocks-review"}, sorted(set(b) - set(BASE))
 row = c.BRIEF_PHASES["lead"]
 assert row["prefix"] == "lead" and row["emit"] == "implement" and set(row["allows"]) == {"focus_file", "no_workflow"}
 PY

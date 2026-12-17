@@ -82,6 +82,14 @@ misses a rule, or any doubt, refuses the `direct` kickoff; offer it as raw.
 or commit the contract. Then run the Contract pinning steps below unchanged,
 and note the fast path in the director queue log.
 
+Approved mocks (standing owner rule): when the owner approved mocks or
+screenshots in chat (any path, PRD or fast path), the director saves them
+under `docs/superpowers/mocks/` in the worktree, freezes each with
+`review.py artifact --kind mock` into the task artifacts directory, and
+lists each in the task's `plan_artifacts` (`kind: mock`) before the implement
+launch. `render-brief` then gives every implement, repair and review brief
+the mock paths. A hand-filled brief adds the `brief:mocks` block itself.
+
 - **Mech item** -- a human-designated mechanical task (`kick off <item> as
 mech [max-turns <int>] [budget <number>]`, or todo frontmatter `tier: mech`
   with optional `mech_max_turns` / `mech_max_budget_usd`; instruction values

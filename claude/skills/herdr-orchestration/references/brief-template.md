@@ -52,6 +52,19 @@ text. They are private; read them before starting and do not edit them:
 Verification contract: `<contract_path>` (untracked and ignored; do not edit
 or commit it).
 ```
+Added only when `plan_artifacts` holds `kind: mock` entries (review briefs use `mocks-review`).
+```brief:mocks
+## Approved mocks
+The owner approved these mocks; they are the design to build. Open every file
+before building (Read for images; Read or a browser for HTML):
+<mock-lines>
+A deviation needs a `needs_design` pause, never a silent change.
+```
+```brief:mocks-review
+## Approved mocks
+The owner approved these mocks. Open every file and check the build against them:
+<mock-lines>
+```
 ```brief:workspace
 ## Workspace
 - Branch: <branch>

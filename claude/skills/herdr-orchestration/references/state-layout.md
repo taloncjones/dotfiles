@@ -834,6 +834,9 @@ lead's behalf.
 
 Planning has a separate `plan_artifacts` list in both task and completion:
 exactly one `spec` (the PRD) and at most one `plan` (a legacy spec+plan pair), each with absolute `path` and `sha256`.
+Any number of `mock` entries (approved PNG, JPG, HTML, SVG or PDF designs, frozen
+with `review.py artifact --kind mock` from `docs/superpowers/mocks/`) may sit
+beside them; `render-brief` hands them to implement, lead, repair and review briefs.
 `confirm-plan` verifies hashes, selected payload containment, and current
 attempt identity. It does not require HEAD ahead of base. Implementation
 completion requires its own current HEAD/base/contract gates.
