@@ -4248,6 +4248,8 @@ def is_plan_completed(task, done, head_sha, workspace, payload_root) -> bool:
 def should_dispatch_review(task, head_sha) -> bool:
     if not isinstance(task, dict) or task.get("status") != "completed":
         return False
+    if task.get("iterate") == "on":
+        return False
     return task.get("review_head_sha") != head_sha
 
 
@@ -4381,6 +4383,28 @@ def apply_dev_tier(rec, prior) -> None:
              "dev_tier full is sticky; it cannot be removed or changed")
     _require(not (rec.get("dev_tier") == "full" and LIGHT_ACCEPT_KEY in rec),
              "a full designation needs the task reset to completed first")
+
+
+def check_iterate(rec) -> None:
+    """Validate the iterate field and its pin invariant on a task record."""
+    _require(rec.get("iterate", "off") in ("on", "off"), 'iterate must be "on" or "off"')
+    _require(not (rec.get("iterate") == "on" and rec.get("review_head_sha")),
+             "iterate mode needs review_head_sha null: no review pin while iterating")
+
+
+def apply_iterate(rec, prior) -> None:
+    """Inherit iterate when omitted, validate it, and gate turning it on."""
+    prior_rec = prior if isinstance(prior, dict) else {}
+    if "iterate" not in rec and "iterate" in prior_rec:
+        rec["iterate"] = prior_rec["iterate"]
+    check_iterate(rec)
+    if rec.get("iterate") == "on" and prior_rec.get("iterate") != "on":
+        rows = rec.get("workers") or []
+        last = rows[-1] if rows else None
+        _require(last is None or (isinstance(last, dict)
+                                  and last.get("phase") in ("plan", "implement")),
+                 "iterate mode starts only when the newest dispatch row is plan or "
+                 "implement; start the next implement attempt first")
 
 
 LIGHT_ACCEPT_KEY = "light_accept"
@@ -4520,6 +4544,7 @@ def checkin_rules(f):
         ("confirm-review", f.get("reviewed") and status != "reviewed"),
         ("changes-requested", f.get("review_correlates") and not f.get("reviewed")
                               and status != "changes-requested"),
+        ("owner-feedback", f.get("owner_feedback")),
         ("accept-light", f.get("accept_light")),
         ("dispatch-review", f.get("dispatch_review")),
         # A completion at the head already under review is not new work.
@@ -4592,6 +4617,9 @@ NEXT_ACTIONS = {
     "unknown": ("read", "references/reconciliation.md (Full reconciliation)"),
     "changes-requested": ("ask", "Review at {head7} requested changes: render a repair brief "
                                  "(references/review-dispatch.md step 6), or return the task to design?"),
+    "owner-feedback": ("ask", "Iterate round at {head7} is ready for the owner: send their "
+                              "feedback to the worker, or record their approval "
+                              "(references/iterate-mode.md (Feedback round))?"),
     "blocked": ("ask", "Worker in {ws} is blocked: read its pane and answer it, or stop it?"),
     "abandoned-candidate": ("ask", "Workspace {ws} and its worktree are gone with no completion: "
                                    "record abandoned?"),
@@ -5093,6 +5121,11 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
                          and stop["launch_id"] == done.get("launch_id")
                          and stop["ts"] == done.get("ts"))
 
+    impl_rows = [w for w in workers if isinstance(w, dict) and w.get("phase") == "implement"]
+    impl_reprompts = impl_rows[-1].get("reprompts") if impl_rows else None
+    owner_feedback = bool(
+        task.get("iterate") == "on" and status == "completed" and completed and done
+        and not _resumed_after(done, impl_reprompts if isinstance(impl_reprompts, list) else []))
     review_due = bool(head and should_dispatch_review(task, head))
     accept_light = bool(review_due and dev_tier(
         worktree, task.get("base_ref"), designated=task.get("dev_tier"),
@@ -5112,6 +5145,7 @@ def checkin_facts(rd, task, poll, payload_root, now_ns=None) -> dict:
         "review_pin_orphaned": review_pin_orphaned,
         "dispatch_review": review_due and not accept_light,
         "accept_light": accept_light,
+        "owner_feedback": owner_feedback,
         "mech_unsettled": mech_unsettled,
         "plan_advanced": any(isinstance(w, dict) and w.get("phase") == "implement"
                              for w in workers),
@@ -6269,6 +6303,7 @@ def _accept_light(ns) -> int:
         wt = task.get("worktree")
         _require(isinstance(wt, str) and Path(wt).is_dir(), "task worktree is missing")
         _require(task.get("status") == "completed", "task is not completed")
+        _require(task.get("iterate") != "on", "task is in iterate mode")
         _require(task.get("review_head_sha") is None, "task already has a review pin")
         head = _git(wt, "rev-parse", "HEAD")
         _require(bool(head), "cannot read the worktree HEAD")
@@ -8608,6 +8643,7 @@ def _main(argv=None) -> int:
             apply_review_carry(rec, prior)
             apply_light_accept(rec, prior)
             apply_dev_tier(rec, prior)
+            apply_iterate(rec, prior)
             apply_review_dispatch(rec, prior, rec["workers"])
             apply_workspace_keys(rec, prior)
             _require_record_within_reader_limit(rec)
@@ -8638,6 +8674,7 @@ def _main(argv=None) -> int:
         _require(REVIEW_CARRY_KEY not in rec, "review_carry is written only by carry-review")
         _require(LIGHT_ACCEPT_KEY not in rec, "light_accept is written only by accept-light")
         _require(rec.get("dev_tier", "full") == "full", 'dev_tier may only be "full"')
+        check_iterate(rec)
         apply_review_dispatch(rec, PRIOR_ABSENT, [])
         for key in (WORKSPACE_CLOSED_KEY, WORKSPACE_ROOT_PANE_KEY):
             _require(key not in rec, f"{key} is written only by close-idle and reopen")

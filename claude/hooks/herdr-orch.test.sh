@@ -17136,5 +17136,149 @@ assert c.rollover_due(rd, sid, now) == (80, 45)
 assert c.fresh_used_pct(sid, now + 1000) is None and c.rollover_due(rd, sid, now + 1000) is None
 PY
 
+# ---- iterate mode ----------------------------------------------------------
+ITER='
+def put_done(fx, ts="2026-12-16T10:00:00Z", head=None):
+    h = head or git(fx["wt"], "rev-parse", "HEAD")
+    impl = task_of(fx)["workers"][-1]
+    done = {"task_id": "PROJ-1", "phase": "implement", "outcome": "completed", "head_sha": h,
+            "base_sha": fx["base"], "workspace_id": "w2", "launch_id": "I1", "runtime": "claude",
+            "pane_id": "pane0", "source_head_sha": fx["base"], "ts": ts}
+    open(fx["rd"] + "/tasks/PROJ-1.done.json", "w").write(json.dumps(done))
+def set_iter(fx, value, **extra):
+    t = task_of(fx)
+    t.pop("iterate", None)
+    if value is not None:
+        t["iterate"] = value
+    t.update(extra)
+    return write(fx, t)
+def reprompt(status, started_s):
+    return {"status": status, "started_ns": started_s * 1_000_000_000}
+DONE_TS = 1797415200  # 2026-12-16T10:00:00Z
+'
+
+check "iterate: owner-feedback replaces dispatch-review in a work repo; approval restores it" <<PY
+$LOAD
+$LIGHT
+$ITER
+fx = build({"docs/a.md": "a\n"}, flow=None)
+put_done(fx)
+assert facts(fx)["action"] == "dispatch-review", facts(fx)["action"]
+assert set_iter(fx, "on").returncode == 0
+f = facts(fx)
+assert f["action"] == "owner-feedback" and not f["dispatch_review"] and not f["accept_light"], f
+assert c.NEXT_ACTIONS["owner-feedback"][0] == "ask"
+assert "references/iterate-mode.md (Feedback round)" in c.NEXT_ACTIONS["owner-feedback"][1]
+assert set_iter(fx, "off").returncode == 0
+assert facts(fx)["action"] == "dispatch-review", facts(fx)["action"]
+PY
+
+check "iterate: light path reports owner-feedback, approval gives accept-light" <<PY
+$LOAD
+$LIGHT
+$ITER
+fx = build({"docs/a.md": "a\n"})
+put_done(fx)
+assert facts(fx)["action"] == "accept-light"
+assert set_iter(fx, "on").returncode == 0
+assert facts(fx)["action"] == "owner-feedback", facts(fx)["action"]
+assert set_iter(fx, "off").returncode == 0
+assert facts(fx)["action"] == "accept-light", facts(fx)["action"]
+PY
+
+check "iterate: a reprompt after the done record quiets the round until a new completion" <<PY
+$LOAD
+$LIGHT
+$ITER
+fx = build({"docs/a.md": "a\n"}, flow=None)
+put_done(fx)
+assert set_iter(fx, "on").returncode == 0
+def with_reprompts(entries):
+    t = task_of(fx); t["workers"][-1]["reprompts"] = entries
+    open(fx["rd"] + "/tasks/PROJ-1.json", "w").write(json.dumps(t))
+assert facts(fx)["action"] == "owner-feedback"
+for st in ("delivered", "starting", "uncertain"):
+    with_reprompts([reprompt(st, DONE_TS + 60)])
+    assert facts(fx)["action"] == "none", (st, facts(fx)["action"])
+with_reprompts([reprompt("failed", DONE_TS + 60)])
+assert facts(fx)["action"] == "owner-feedback"
+with_reprompts([reprompt("delivered", DONE_TS - 60)])
+assert facts(fx)["action"] == "owner-feedback"
+# The worker commits: completed is false at the moved head, so the check-in stays quiet.
+with_reprompts([reprompt("delivered", DONE_TS + 60)])
+put(fx["wt"], {"docs/b.md": "b\n"}, "round two")
+assert facts(fx)["action"] == "none", facts(fx)["action"]
+put_done(fx, ts="2026-12-16T10:30:00Z")
+assert facts(fx)["action"] == "owner-feedback", facts(fx)["action"]
+PY
+
+check "iterate: no review while on, accept-light refuses, pin refused, all clear after approval" <<PY
+$LOAD
+$LIGHT
+$ITER
+fx = build({"docs/a.md": "a\n"})
+head = git(fx["wt"], "rev-parse", "HEAD")
+use(fx)
+assert c.should_dispatch_review(task_of(fx), head) is True
+assert set_iter(fx, "on").returncode == 0
+assert c.should_dispatch_review(task_of(fx), head) is False
+r = cli(fx, "should-dispatch-review", "--task-id", "PROJ-1", "--head-sha", head)
+assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+before = task_text(fx)
+r = accept(fx)
+assert r.returncode != 0 and "iterate" in r.stderr, r.stderr
+assert task_text(fx) == before
+r = set_iter(fx, "on", review_head_sha=head)
+assert r.returncode != 0 and "iterate" in r.stderr, r.stderr
+assert set_iter(fx, "off").returncode == 0
+assert c.should_dispatch_review(task_of(fx), head) is True
+assert accept(fx).returncode == 0
+PY
+
+check "iterate: record rules in write-task and reset-task" <<PY
+$LOAD
+$LIGHT
+$ITER
+fx = build({"docs/a.md": "a\n"})
+assert set_iter(fx, "on").returncode == 0
+t = task_of(fx); t.pop("iterate")
+assert write(fx, t).returncode == 0 and task_of(fx)["iterate"] == "on"
+for bad in (None, True, "", "maybe"):
+    t = task_of(fx); t["iterate"] = bad
+    r = write(fx, t)
+    assert r.returncode != 0 and "iterate" in r.stderr, (bad, r.stderr)
+assert set_iter(fx, "off").returncode == 0
+t = task_of(fx); t.pop("iterate"); assert write(fx, t).returncode == 0 and task_of(fx)["iterate"] == "off"
+# Turning the mode on needs the newest dispatch row to be plan or implement.
+t = task_of(fx)
+t["workers"] = t["workers"] + [{"phase": "review", "workspace_id": "w3", "runtime": "claude",
+                                "launch_id": "R1", "pane_id": "pane1", "source_head_sha": fx["base"]}]
+t["iterate"] = "on"
+r = write(fx, t)
+assert r.returncode != 0 and "iterate" in r.stderr, r.stderr
+t = task_of(fx); t["iterate"] = "on"
+assert write(fx, t).returncode == 0
+def reset(rec):
+    return cli(fx, "reset-task", "--task-id", "PROJ-1", "--new-task-id", "PROJ-2", "--session", "S",
+               "--fence", fx["fence"], "--json", json.dumps(rec))
+base = {"task_id": "PROJ-2", "status": "in-progress", "worktree": fx["wt"], "base_sha": fx["base"]}
+for bad in (dict(base, iterate="maybe"), dict(base, iterate="on", review_head_sha="a" * 40)):
+    r = reset(bad)
+    assert r.returncode != 0 and "iterate" in r.stderr, (bad, r.stderr)
+r = reset(dict(base, iterate="on"))
+assert r.returncode == 0, r.stderr
+PY
+
+check "iterate: owner-feedback ranks after changes-requested, is an ask, and is named in docs" <<PY
+$LOAD
+names = [n for n, _ in c.checkin_rules({})]
+assert names.index("changes-requested") < names.index("owner-feedback") < names.index("accept-light"), names
+assert "owner-feedback" not in c.POLL_RULES
+assert c.NEXT_ACTIONS["owner-feedback"][0] == "ask"
+sec4 = open("claude/skills/herdr-orchestration/SKILL.md").read().split("## 4. Status")[1].split("## 5. Review dispatch")[0]
+assert "owner-feedback" in sec4 and "references/iterate-mode.md" in sec4
+assert "owner-feedback" in open("claude/skills/herdr-orchestration/references/event-schema.md").read()
+PY
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
