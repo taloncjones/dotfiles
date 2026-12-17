@@ -2879,6 +2879,7 @@ def advance(*, repo_slug, repo_path, runtime, task_id, session, fence, focus_fil
     """Advance a confirmed plan to its implement launch (references/phase-advance.md)."""
     if not core.valid_task_id(task_id):
         raise DispatchError("invalid task identity")
+    _hold_for_memory()
     child_env, _repository, _scope, rd = _repo_context(
         repo_slug, repo_path, runtime, personal, env, "advance")
     ctx = {"repo_slug": repo_slug, "repo_path": str(repo_path), "runtime": runtime,
@@ -3284,6 +3285,7 @@ def dispatch_gate(*, repo_slug, repo_path, runtime, task_id, session, fence, pha
     gates = {"review": _dispatch_review_gate, "ship": _dispatch_ship_gate}
     if phase not in gates:
         raise DispatchError("dispatch-gate phase must be review or ship")
+    _hold_for_memory()
     child_env, repository, scope, rd = _repo_context(
         repo_slug, repo_path, runtime, personal, env, "dispatch-gate")
     if not Path(focus_file).is_file():

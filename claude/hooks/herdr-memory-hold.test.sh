@@ -60,5 +60,27 @@ os.environ["HERDR_LAUNCH_MIN_FREE_PCT"] = "30"
 hd.MEMORY_WAIT_SECS = 0
 check("env threshold applies", run_launch() == "memory-short: 20% free (< 30%)")
 
+# A refused gate or advance must stop before any record write (the ship
+# relaunch budget lives in those writes); _repo_context is the first step after.
+def reached_context(*a, **k):
+    raise RuntimeError("past the hold")
+
+
+hd._repo_context = reached_context
+hd._read_free_pct = lambda: 4
+os.environ.pop("HERDR_LAUNCH_MIN_FREE_PCT")
+hd.MEMORY_WAIT_SECS = 0
+for name, fn, kw in (
+    ("dispatch-gate ship", hd.dispatch_gate,
+     dict(phase="ship", focus_file="f", session="s", fence=1)),
+    ("advance", hd.advance, dict(session="s", fence=1)),
+):
+    try:
+        fn(repo_slug="r", repo_path="/x", runtime="claude", task_id="t-1", **kw)
+        msg = ""
+    except (hd.DispatchError, RuntimeError) as exc:
+        msg = str(exc)
+    check(name + " refuses before any write", msg == "memory-short: 4% free (< 10%)", msg)
+
 raise SystemExit(1 if fails else 0)
 PY
