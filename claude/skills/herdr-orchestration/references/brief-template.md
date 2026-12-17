@@ -377,6 +377,13 @@ record -- the frozen contract copy is the director's recovery source and is
 not listed. The controller records the same reference in the task before
 `confirm-plan`. Do NOT write implementation code.
 ```
+Added to a plan brief only when the focus file names `docs/superpowers/mocks/` paths.
+```brief:mocks-plan
+## Approved mocks
+The owner approved the mocks named in the task text. Freeze each with the
+co-review artifact helper (`--kind mock`) and list it beside the PRD in
+`--plan-artifacts` (`kind: mock`); `confirm-plan` needs both lists equal.
+```
 ```brief:close-plan
 ## Close
 When the private PRD is frozen and reviewed:

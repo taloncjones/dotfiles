@@ -106,5 +106,23 @@ for extra in (("--phase", "implement"),
               ("--phase", "repair", "--focus-file", focus, "--findings", findings),
               ("--phase", "review", "--focus-file", focus)):
     assert "Approved mocks" not in render(*extra), extra
+# 4. A lead brief names each mock too.
+open(task_file, "w").write(json.dumps(record))
+lead = render("--phase", "lead", "--focus-file", focus)
+assert "## Approved mocks" in lead, "lead brief lacks the mock block"
+for ref in frozen:
+    assert ref["path"] in lead, ref["path"]
+
+# 5. A plan brief gains the freeze-and-list block only when the focus file names mock paths.
+plain_focus = os.path.join(tmp, "plain-focus.md"); open(plain_focus, "w").write("FIXTURE-FOCUS\n")
+mock_focus = os.path.join(tmp, "mock-focus.md")
+open(mock_focus, "w").write("FIXTURE-FOCUS\nApproved mock: docs/superpowers/mocks/screen.png\n")
+open(task_file, "w").write(json.dumps({**record, "plan_artifacts": []}))
+plain_plan = render("--phase", "plan", "--artifact-class", "advisory", "--focus-file", plain_focus)
+assert "Approved mocks" not in plain_plan
+mock_plan = render("--phase", "plan", "--artifact-class", "advisory", "--focus-file", mock_focus)
+flat = " ".join(mock_plan.split())
+assert "## Approved mocks" in mock_plan and "--kind mock" in flat and "beside the PRD" in flat, flat
+
 print("herdr-brief-mocks: ok")
 PY

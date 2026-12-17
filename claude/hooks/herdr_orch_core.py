@@ -842,6 +842,7 @@ BRIEF_PHASES = {
 
 
 # Phases that render a mock section when the task holds `kind: mock` artifacts.
+BRIEF_MOCK_PLAN_MARK = "docs/superpowers/mocks/"
 BRIEF_MOCK_BLOCKS = {"implement": "mocks", "lead": "mocks", "repair": "mocks", "review": "mocks-review"}
 
 
@@ -1182,6 +1183,8 @@ def render_brief(rd, record, ns, repo_root):
     needed = (*spec["blocks"], spec["lessons"], "lessons", "opt-in-granted", "opt-in-withheld")
     if ns.phase in BRIEF_MOCK_BLOCKS:
         needed += (BRIEF_MOCK_BLOCKS[ns.phase],)
+    if ns.phase == "plan":
+        needed += ("mocks-plan",)
     if ns.phase == "ship":
         needed += ("ship-tier-full", "ship-tier-auto", "ship-tier-delta")
     missing = [name for name in needed if name not in blocks]
@@ -1247,6 +1250,8 @@ def render_brief(rd, record, ns, repo_root):
     names = [BRIEF_LEAD_BLOCKS.get(n, n) if ns.phase == "lead" else n for n in spec["blocks"]]
     if mocks and ns.phase in BRIEF_MOCK_BLOCKS:
         names.insert(names.index("artifacts") + 1, BRIEF_MOCK_BLOCKS[ns.phase])
+    if ns.phase == "plan" and BRIEF_MOCK_PLAN_MARK in focus:
+        names.insert(names.index("plan-produce") + 1, "mocks-plan")
     text = "\n\n".join(_brief_fill(blocks[name], values).rstrip("\n") if ns.phase == "lead"
                         else _brief_fill(blocks[name], values) for name in names)
     exempt = BRIEF_WORKER_FIELDS if ns.phase == "lead" else BRIEF_WORKER_FIELDS - BRIEF_LEAD_FIELDS

@@ -599,6 +599,30 @@ class ReviewRegressions(unittest.TestCase):
                             base_sha=head, plan_artifacts=refs)
                 self.assertEqual(core.is_plan_completed(task, done, head, "w1", account), expected)
 
+    def test_plan_with_mock_confirms_only_when_task_and_record_lists_match(self):
+        self.claim()
+        account = self.root / "account"
+        launch = account / "herdr-orch/repo/artifacts/td-a/L1"
+        launch.mkdir(parents=True)
+
+        def ref(kind, name):
+            path = launch / name
+            path.write_text(f"reviewed {name}\n")
+            return {"kind": kind, "path": str(path),
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+        spec, mock = ref("spec", "prd.md"), ref("mock", "mock-1.png")
+        head = "a" * 40
+        row = {"phase": "plan", "runtime": "claude", "launch_id": "L1",
+               "workspace_id": "w1", "pane_id": "w1:p1", "source_head_sha": head}
+        task = {"task_id": "td-a", "repo_slug": "repo", "base_sha": head, "workers": [row]}
+        done = dict(row, task_id="td-a", outcome="completed", head_sha=head, base_sha=head)
+        both = dict(done, plan_artifacts=[spec, mock])
+        self.assertTrue(core.is_plan_completed(dict(task, plan_artifacts=[spec, mock]), both, head, "w1", account))
+        self.assertTrue(core.is_plan_completed(task, both, head, "w1", account))
+        spec_only = dict(done, plan_artifacts=[spec])
+        self.assertFalse(core.is_plan_completed(dict(task, plan_artifacts=[spec, mock]), spec_only, head, "w1", account))
+
     def test_plan_artifacts_fall_back_to_the_correlated_plan_completion(self):
         self.claim()
         account = self.root / "account"

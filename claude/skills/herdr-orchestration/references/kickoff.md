@@ -83,12 +83,21 @@ or commit the contract. Then run the Contract pinning steps below unchanged,
 and note the fast path in the director queue log.
 
 Approved mocks (standing owner rule): when the owner approved mocks or
-screenshots in chat (any path, PRD or fast path), the director saves them
-under `docs/superpowers/mocks/` in the worktree, freezes each with
-`review.py artifact --kind mock` into the task artifacts directory, and
-lists each in the task's `plan_artifacts` (`kind: mock`) before the implement
-launch. `render-brief` then gives every implement, repair and review brief
-the mock paths. A hand-filled brief adds the `brief:mocks` block itself.
+screenshots in chat, the director saves them under `docs/superpowers/mocks/`
+in the worktree. Freeze a PNG screenshot beside any HTML mock, since relative
+assets are not frozen.
+
+- PRD path: name each mock source path in the plan focus file. The plan brief
+  then gains an `Approved mocks` block and the planner freezes each with
+  `review.py artifact --kind mock` and lists it beside the spec in its plan
+  record's `--plan-artifacts`. Do not edit the task's `plan_artifacts`;
+  `confirm-plan` requires the task and plan record lists to match, and renders
+  the implement brief in the same call.
+- Fast path (no plan record): the director freezes each mock and lists it in
+  the task's `plan_artifacts` (`kind: mock`) before the implement launch.
+
+`render-brief` then gives every implement, lead, repair and review brief the
+mock paths. A hand-filled brief adds the `brief:mocks` block itself.
 
 - **Mech item** -- a human-designated mechanical task (`kick off <item> as
 mech [max-turns <int>] [budget <number>]`, or todo frontmatter `tier: mech`
