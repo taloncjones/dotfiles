@@ -1044,8 +1044,14 @@ class SmallTierTextTests(unittest.TestCase):
                         "PYTHON": sys.executable, "EXPECTED_IDENTITY": str(expected)})
             if shell_seat_set is not None:
                 env["SEAT_SET"] = shell_seat_set
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            uv_stub = bin_dir / "uv"
+            uv_stub.write_text('#!/bin/sh\nshift 3\nexec "$PYTHON" "$@"\n', encoding="utf-8")
+            uv_stub.chmod(0o755)
+            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
             for block in blocks:
-                script = 'uv() { shift 3; "$PYTHON" "$@"; }\n' + block + "\nwait\n"
+                script = block + "\nwait\n"
                 subprocess.run(["bash", "-c", script], env=env, cwd=td, capture_output=True,
                                text=True, timeout=120)
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
