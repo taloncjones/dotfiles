@@ -267,13 +267,14 @@ watch under `nohup` and check for `$RUN_DIR/ci-watch.done` in short calls;
 your own `gh` output. It reads the PR number, head and repository from the
 expected identity, runs `gh pr view` with `--repo` from that identity, and
 refuses a frozen head (`--manifest`) that is not the expected head, before
-any `gh` call or seat. A local no-PR review skips this
+any `gh` call or seat. Background gate steps take stdin from `/dev/null`,
+so a job-control shell cannot stop them on a terminal read. A local no-PR review skips this
 section; a `lessons` class there falls back to `CLASS=light` and a `small`
 class falls back to `CLASS=full`, removing `expected.small`.
 
 ```bash
 nohup sh -c 'gh pr checks "$1" --repo "$3" --watch --interval 30 >"$2/ci-watch.txt" 2>&1; echo done >"$2/ci-watch.done"' \
-  sh "$PR" "$RUN_DIR" "$PR_REPO" >/dev/null 2>&1 &
+  sh "$PR" "$RUN_DIR" "$PR_REPO" >/dev/null 2>&1 </dev/null &
 ```
 
 ```bash
@@ -326,12 +327,12 @@ printf 'Reply ok\n' >"$RUN_DIR/probe.prompt"
 nohup uv run --no-project python "$RUNNER" run \
   --runtime claude --role skeptic --risk normal --provisional \
   --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
-  --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-skeptic.json" &
+  --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-skeptic.json" </dev/null &
 if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then
   nohup uv run --no-project python "$RUNNER" run \
     --runtime claude --role reviewer --risk normal --provisional \
     --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
-    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-reviewer.json" &
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-reviewer.json" </dev/null &
 fi
 wait
 uv run --no-project python - "$RUN_DIR"/probe-*.json <<'PY' || exit 2
@@ -360,7 +361,7 @@ SEAT_SECS=1200
 nohup uv run --no-project python "$RUNNER" run \
   --runtime claude --role skeptic --risk normal --provisional \
   --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-  --prompt-file "$RUN_DIR/verifier.prompt" >"$RUN_DIR/verifier.runtime.json" 2>"$RUN_DIR/verifier.runtime.err" &
+  --prompt-file "$RUN_DIR/verifier.prompt" >"$RUN_DIR/verifier.runtime.json" 2>"$RUN_DIR/verifier.runtime.err" </dev/null &
 echo $! >"$RUN_DIR/verifier.pid"
 ```
 
@@ -406,7 +407,7 @@ SEAT_SECS=1200
 nohup uv run --no-project python "$RUNNER" run \
   --runtime claude --role reviewer --risk normal --provisional \
   --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-  --prompt-file "$RUN_DIR/claude.prompt" >"$RUN_DIR/claude.runtime.json" 2>"$RUN_DIR/claude.runtime.err" &
+  --prompt-file "$RUN_DIR/claude.prompt" >"$RUN_DIR/claude.runtime.json" 2>"$RUN_DIR/claude.runtime.err" </dev/null &
 echo $! >"$RUN_DIR/claude.pid"
 ```
 

@@ -196,6 +196,24 @@ def run_capture(root: Path, env: dict):
         capture_output=True, text=True, env=env, check=False)
 
 
+class GhStdinTest(unittest.TestCase):
+    def test_gh_json_never_reads_caller_stdin(self):
+        stub = '#!/bin/sh\nif IFS= read -r l; then printf "%s" "$l" >"$STUB_DIR/gh-stdin"; fi\nprintf "{}\\n"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            (root / "bin").mkdir()
+            (root / "bin" / "gh").write_text(stub, encoding="utf-8")
+            (root / "bin" / "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(root)}
+            code = ("import sys; sys.path.insert(0, sys.argv[2]); "
+                    "import pr_conversation as pc; print(pc.gh_json(['api', 'x'], sys.argv[1]))")
+            result = subprocess.run([sys.executable, "-c", code, str(root), str(SCRIPTS)],
+                                    input="caller-stdin-line\n", capture_output=True, text=True,
+                                    env=env, check=False)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, "{}"), result.stderr)
+            self.assertFalse((root / "gh-stdin").exists(), "gh_json let gh read the caller's stdin")
+
+
 class CaptureCliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

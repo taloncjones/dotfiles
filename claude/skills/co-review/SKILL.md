@@ -290,6 +290,8 @@ A PR gate waits for the head's CI to finish and freezes it as `ci.json`
 before any probe or seat runs, so no seat reports a CI gap the coordinator
 already holds. CI can outlast a foreground call: a Claude coordinator runs
 this block with `run_in_background` and waits for its completion.
+Background gate steps take stdin from `/dev/null`, so a job-control shell
+cannot stop them on a terminal read.
 `ci-capture` is the only step that writes `ci.json`; never write it from
 your own `gh` output. It reads the PR number, head and repository from the
 expected identity, runs `gh pr view` with `--repo` from that identity, and
@@ -299,8 +301,8 @@ this block; a `lessons` class there falls back to `CLASS=light` and a
 `small` class falls back to `CLASS=full`, removing `expected.small`.
 
 ```bash
-gh pr checks "$PR" --repo "$PR_REPO" --watch --interval 30 >"$RUN_DIR/ci-watch.txt" 2>&1 || true
-uv run --no-project python "$GATE_REPORT" ci-capture --repo "$REPO" --expected "$EXPECTED_IDENTITY" --manifest "$MANIFEST" --out "$RUN_DIR/ci.json" >"$RUN_DIR/ci-envelope.json"
+gh pr checks "$PR" --repo "$PR_REPO" --watch --interval 30 >"$RUN_DIR/ci-watch.txt" 2>&1 </dev/null || true
+uv run --no-project python "$GATE_REPORT" ci-capture --repo "$REPO" --expected "$EXPECTED_IDENTITY" --manifest "$MANIFEST" --out "$RUN_DIR/ci.json" >"$RUN_DIR/ci-envelope.json" </dev/null
 ```
 
 The watch's exit status is ignored; `ci-capture` decides. Exit 0
@@ -404,29 +406,29 @@ if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light"
   uv run --no-project python "$RUNNER" run \
     --runtime codex --role reviewer --risk normal --provisional \
     --cwd "$CODEX_ROOT" --sandbox read-only --timeout-secs 60 \
-    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-codex-reviewer.json" &
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-codex-reviewer.json" </dev/null &
 fi
 uv run --no-project python "$RUNNER" run \
   --runtime claude --role skeptic --risk normal --provisional \
   --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
-  --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-skeptic.json" &
+  --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-skeptic.json" </dev/null &
 if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then
   uv run --no-project python "$RUNNER" run \
     --runtime claude --role reviewer --risk normal --provisional \
     --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
-    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-reviewer.json" &
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-reviewer.json" </dev/null &
 fi
 if [ "$SEAT_SET" = standard ] && [ "$CLASS" = "full" ]; then
   uv run --no-project python "$RUNNER" run \
     --runtime codex --role skeptic --risk normal --provisional \
     --cwd "$CODEX_ROOT" --sandbox read-only --timeout-secs 60 \
-    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-codex-skeptic.json" &
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-codex-skeptic.json" </dev/null &
 fi
 if [ "$SEAT_SET" = claude_only ] && [ "$CLASS" = "full" ]; then
   uv run --no-project python "$RUNNER" run \
     --runtime claude --role development_reviewer --risk normal --provisional \
     --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
-    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-breaker.json" &
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-breaker.json" </dev/null &
 fi
 wait
 [ "$SEAT_SET" = standard ] && uv run --no-project python "$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-probes.json" || true
@@ -805,21 +807,21 @@ if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light"
   nohup uv run --no-project python "$RUNNER" run \
     --runtime "$CODEX_SEAT_RUNTIME" --role reviewer --risk normal --provisional \
     --cwd "$CODEX_SEAT_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-    --prompt-file "$RUN_DIR/codex.prompt" >"$RUN_DIR/codex.runtime.json" 2>"$RUN_DIR/codex.runtime.err" &
+    --prompt-file "$RUN_DIR/codex.prompt" >"$RUN_DIR/codex.runtime.json" 2>"$RUN_DIR/codex.runtime.err" </dev/null &
   echo "$! $(date +%s)" >"$RUN_DIR/codex.pid"
 fi
 if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then
   nohup uv run --no-project python "$RUNNER" run \
     --runtime claude --role reviewer --risk normal --provisional \
     --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-    --prompt-file "$RUN_DIR/claude.prompt" >"$RUN_DIR/claude.runtime.json" 2>"$RUN_DIR/claude.runtime.err" &
+    --prompt-file "$RUN_DIR/claude.prompt" >"$RUN_DIR/claude.runtime.json" 2>"$RUN_DIR/claude.runtime.err" </dev/null &
   echo "$! $(date +%s)" >"$RUN_DIR/claude.pid"
 fi
 if [ "$CLASS" = "full" ]; then
   nohup uv run --no-project python "$RUNNER" run \
     --runtime "$BREAKER_SEAT_RUNTIME" --role "$BREAKER_ROLE" --risk normal --provisional \
     --cwd "$BREAKER_SEAT_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-    --prompt-file "$RUN_DIR/breaker.prompt" >"$RUN_DIR/breaker.runtime.json" 2>"$RUN_DIR/breaker.runtime.err" &
+    --prompt-file "$RUN_DIR/breaker.prompt" >"$RUN_DIR/breaker.runtime.json" 2>"$RUN_DIR/breaker.runtime.err" </dev/null &
   echo "$! $(date +%s)" >"$RUN_DIR/breaker.pid"
 fi
 ```
@@ -865,7 +867,7 @@ SEAT_SECS=1200
 nohup uv run --no-project python "$RUNNER" run \
   --runtime claude --role skeptic --risk normal --provisional \
   --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
-  --prompt-file "$RUN_DIR/verifier.prompt" >"$RUN_DIR/verifier.runtime.json" 2>"$RUN_DIR/verifier.runtime.err" &
+  --prompt-file "$RUN_DIR/verifier.prompt" >"$RUN_DIR/verifier.runtime.json" 2>"$RUN_DIR/verifier.runtime.err" </dev/null &
 echo "$! $(date +%s)" >"$RUN_DIR/verifier.pid"
 ```
 

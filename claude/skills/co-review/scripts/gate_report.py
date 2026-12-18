@@ -1565,7 +1565,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(f"frozen head {frozen} is not the expected head {head}")
             proc = subprocess.run(
                 ["gh", "pr", "view", str(number), "--repo", repository, "--json", "headRefOid,statusCheckRollup"],
-                cwd=args.repo, capture_output=True, text=True, timeout=120, check=False)
+                cwd=args.repo, capture_output=True, text=True, timeout=120, check=False,
+                stdin=subprocess.DEVNULL)
             if proc.returncode != 0:
                 raise ValueError(f"gh pr view exited {proc.returncode}: {proc.stderr.strip()[-300:]}")
             pr = json.loads(proc.stdout)

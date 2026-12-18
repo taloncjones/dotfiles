@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
+import select
+import shutil
+import signal
 import subprocess
 import sys
+import termios
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -322,6 +328,137 @@ class CiCaptureCliTests(unittest.TestCase):
             capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 2)
         self.assertIn("invalid choice", result.stderr)
+
+    def test_cli_capture_gh_never_reads_caller_stdin(self):
+        stub = ('#!/bin/sh\nif IFS= read -r l; then printf "%s" "$l" >"$STUB_DIR/gh-stdin"; fi\n'
+                'cat "$STUB_DIR/out.json"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            (root / "bin").mkdir()
+            (root / "bin" / "gh").write_text(stub, encoding="utf-8")
+            (root / "bin" / "gh").chmod(0o755)
+            (root / "co").mkdir()
+            (root / "out.json").write_text(json.dumps({"headRefOid": SHA_A, "statusCheckRollup": [GREEN_RUN]}), encoding="utf-8")
+            (root / "expected.json").write_text(json.dumps(
+                {"repository": "o/r", "pr_number": 7, "head": SHA_A}), encoding="utf-8")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(root)}
+            result = subprocess.run(
+                [sys.executable, str(SPEC), "ci-capture", "--repo", str(root / "co"),
+                 "--expected", str(root / "expected.json"), "--out", str(root / "ci.json")],
+                input="caller-stdin-line\n", capture_output=True, text=True, env=env, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / "gh-stdin").exists(), "ci-capture let gh read the caller's stdin")
+
+
+CLAUDE_SKILL = SCRIPTS.parents[3] / "claude/skills/co-review/SKILL.md"
+STUB_GH_BG = ('#!/bin/sh\ncase "$2" in checks) exit 0;; esac\n'
+              'if IFS= read -r line; then printf "%s" "$line" >"$STUB_DIR/gh-stdin"; fi\n'
+              'printf \'{"headRefOid":"%s","statusCheckRollup":[{"__typename":"StatusContext",'
+              '"context":"ci","state":"SUCCESS"}]}\\n\' "$STUB_HEAD"\n')
+
+
+def _kill_pty_processes(tty):
+    """SIGCONT then SIGKILL every process on the pty, up to three passes."""
+    name = tty[len("/dev/"):]
+    for _ in range(3):
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,tty="], capture_output=True, text=True).stdout
+        pids = [int(f[0]) for f in (line.split() for line in ps.splitlines()) if len(f) == 2 and f[1] == name]
+        for pid in pids:
+            for sig in (signal.SIGCONT, signal.SIGKILL):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+        if not pids:
+            return
+        time.sleep(0.2)
+
+
+class BackgroundCiBlockTests(unittest.TestCase):
+    def test_backgrounded_ci_block_never_stops_on_a_terminal_read(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash is not installed")
+        text = CLAUDE_SKILL.read_text(encoding="utf-8")
+        anchor = text.index('"$GATE_REPORT" ci-capture')
+        start = text.rindex("```bash", 0, anchor) + len("```bash")
+        block = text[start:text.index("```", start)].strip()
+        sha = "a" * 40
+        root = Path(os.path.realpath(tempfile.mkdtemp(prefix="ttin-test.")))
+        pid = fd = tty = None
+        transcript = b""
+
+        def pump(seconds):
+            nonlocal transcript
+            end = time.time() + seconds
+            while time.time() < end:
+                ready, _, _ = select.select([fd], [], [], 0.1)
+                if ready:
+                    try:
+                        transcript += os.read(fd, 65536)
+                    except OSError:
+                        return
+
+        try:
+            (root / "bin").mkdir()
+            run = root / "run"
+            run.mkdir()
+            (root / "bin" / "gh").write_text(STUB_GH_BG, encoding="utf-8")
+            (root / "bin" / "uv").write_text('#!/bin/sh\nshift 3\nexec "$STUB_PY" "$@"\n', encoding="utf-8")
+            for name in ("gh", "uv"):
+                (root / "bin" / name).chmod(0o755)
+            (root / "expected.json").write_text(json.dumps(
+                {"repository": "o/r", "pr_number": 7, "head": sha}), encoding="utf-8")
+            (root / "manifest.json").write_text(json.dumps({"source": {"head": sha}}), encoding="utf-8")
+            script = root / "block.sh"
+            script.write_text(block + '\necho finished >"$RUN_DIR/job.done"\n', encoding="utf-8")
+            env = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "TERM": "dumb",
+                   "STUB_DIR": str(root), "STUB_HEAD": sha, "STUB_PY": sys.executable,
+                   "PR": "7", "PR_REPO": "o/r", "RUN_DIR": str(run), "REPO": str(root),
+                   "EXPECTED_IDENTITY": str(root / "expected.json"), "MANIFEST": str(root / "manifest.json"),
+                   "GATE_REPORT": str(SPEC)}
+            fd, slave = os.openpty()
+            tty = os.ttyname(slave)
+            pid = os.fork()
+            if pid == 0:
+                os.setsid()
+                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                for n in (0, 1, 2):
+                    os.dup2(slave, n)
+                os.close(fd)
+                os.chdir(root)
+                os.execve(bash, ["bash", "--norc", "--noprofile", "-i"], env)
+            os.close(slave)
+            os.write(fd, b"PS1='$ '\n")
+            pump(0.5)
+            os.write(fd, f"bash -c '. \"$0\"' {script} &\n".encode())
+            pump(0.5)
+            deadline = time.time() + 30
+            while time.time() < deadline and not (run / "job.done").exists():
+                os.write(fd, b"jobs -l\n")
+                pump(1)
+                if b"Stopped" in transcript:
+                    break
+            os.write(fd, b"jobs -l\n")
+            pump(1)
+            self.assertNotIn(b"Stopped", transcript, transcript.decode(errors="replace"))
+            self.assertTrue((run / "job.done").exists(), "the backgrounded CI block never finished")
+            self.assertTrue((run / "ci.json").exists())
+            self.assertFalse((root / "gh-stdin").exists(), "gh read the terminal")
+        finally:
+            if tty:
+                _kill_pty_processes(tty)
+            if pid:
+                try:
+                    os.waitpid(pid, 0)
+                except OSError:
+                    pass
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":
