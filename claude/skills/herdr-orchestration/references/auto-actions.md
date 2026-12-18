@@ -46,6 +46,8 @@ Re-dispatch the same gate at the same head without asking:
 
 - Ship, seat failure: `python3 "$DISPATCH" dispatch-gate ... --phase ship
   --infra-rerun`, with the `INCOMPLETE` pin left in place.
+- Ship, red-CI `INCOMPLETE` (a full-tier gate with a reproduced defect):
+  repair it like `CHANGES` (see Severity routes the action), not a re-run.
 - Ship, gate worker died: the same command. The once-per-head stopped-run
   guard still applies; a second stop at that head is refused with
   `relaunch budget spent` and goes to the ask below.
@@ -113,7 +115,8 @@ Blocking or major findings are repaired without asking: a task-local review
 `changes-requested` record whose findings header says `Blocking: <n>` with n
 above 0, a co-review `CHANGES` blocker, and an `INCOMPLETE` when the gate
 report shows red CI or a reproduced defect. `next` prints
-`next: read ... (auto-repair)` for the first two, and only while the task's
+`next: read ... (auto-repair)` for the first two (a ship `CHANGES` only from a
+full-class gate; a small or delta `CHANGES` takes the normal ship line), and only while the task's
 `auto_repairs` count is below 2. `next` cannot tell a structural blocker from
 a plain one: read the findings before repairing. Record a director decision
 note naming the findings file, render the repair brief (review-dispatch.md

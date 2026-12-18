@@ -15151,17 +15151,24 @@ check "repair_auto ship leg follows the pinned handoff, not older rows" <<PY
 $LOAD
 rd = tempfile.mkdtemp()
 pin = "a" * 40
-def put_ship(launch, verdict, head=pin):
+def put_ship(launch, verdict, head=pin, cls="full"):
     d = rd + "/artifacts/PROJ-1/ship-" + launch
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d + "/run", exist_ok=True)
+    rp = d + "/run/report.json"
+    if cls is not None:
+        open(rp, "w").write(json.dumps({"class": cls}))
     open(d + "/ship.json", "w").write(json.dumps(
-        {"task_id": "PROJ-1", "launch_id": launch, "verdict": verdict, "head_sha": head}))
+        {"task_id": "PROJ-1", "launch_id": launch, "verdict": verdict, "head_sha": head,
+         "report_path": rp}))
 put_ship("S1", "CHANGES"); put_ship("S2", "APPROVE"); put_ship("S3", "CHANGES", "b" * 40)
+put_ship("S4", "CHANGES", cls="small"); put_ship("S5", "CHANGES", cls="delta")
+put_ship("S6", "CHANGES", cls=None)
 def pinned(launch):
     task = {"review_head_sha": pin, "ship_launch_id": launch,
             "workers": [{"phase": "ship", "launch_id": x} for x in ("S1", "S2", "S3")]}
     return c._pinned_ship_changes(c.Path(rd), "PROJ-1", task)
 assert pinned("S1") is True
+assert pinned("S4") is False and pinned("S5") is False and pinned("S6") is False
 assert pinned("S2") is False
 assert pinned("S3") is False
 assert pinned(None) is False
@@ -15179,6 +15186,11 @@ r = step(r, "changes-requested"); assert r["auto_repairs"] == 1, r
 r = step({"status": "review-dispatched", "auto_repairs": 1}, "changes-requested"); assert r["auto_repairs"] == 2, r
 r = step(r, "reviewed"); assert r["auto_repairs"] == 2, r
 r = step(r, "merged"); assert r["auto_repairs"] == 0, r
+for bad in ("x", None, True, 1.5, -1, [1]):
+    r = step({"status": "reviewed", "auto_repairs": bad}, "in-progress")
+    assert r["auto_repairs"] == 2, (bad, r)
+    r = step({"status": "reviewed", "auto_repairs": bad}, "changes-requested")
+    assert r["auto_repairs"] == 3, (bad, r)
 PY
 
 check "repair_auto: a ship CHANGES loop through reviewed reaches the limit and asks" <<PY
@@ -15193,9 +15205,13 @@ head = git("rev-parse", "HEAD")
 rd = tempfile.mkdtemp()
 os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
 d = rd + "/artifacts/PROJ-1/ship-S1"
-os.makedirs(d)
-open(d + "/ship.json", "w").write(json.dumps(
-    {"task_id": "PROJ-1", "launch_id": "S1", "verdict": "CHANGES", "head_sha": head}))
+os.makedirs(d + "/run")
+def put_handoff(verdict, cls="full"):
+    open(d + "/run/report.json", "w").write(json.dumps({"class": cls}))
+    open(d + "/ship.json", "w").write(json.dumps(
+        {"task_id": "PROJ-1", "launch_id": "S1", "verdict": verdict, "head_sha": head,
+         "report_path": d + "/run/report.json"}))
+put_handoff("CHANGES")
 def ship_facts(repairs):
     task = {"v": 1, "task_id": "PROJ-1", "status": "reviewed", "base_sha": head,
             "worktree": repo, "review_head_sha": head, "auto_repairs": repairs,
@@ -15221,8 +15237,15 @@ line = c.next_line(t, f, {})
 assert line.startswith("  next: ask Ship gate at ") and "two repair rounds" in line, line
 t, f = ship_facts(1)
 assert "(auto-repair)" in c.next_line(t, f, {})
-open(d + "/ship.json", "w").write(json.dumps(
-    {"task_id": "PROJ-1", "launch_id": "S1", "verdict": "APPROVE", "head_sha": head}))
+for cls in ("small", "delta"):
+    put_handoff("CHANGES", cls)
+    for n in (1, 2):
+        t, f = ship_facts(n)
+        line = c.next_line(t, f, {})
+        assert f["repair_auto"] is False and "auto-repair" not in line \
+            and not line.startswith("  next: ask Ship gate"), (cls, n, line)
+        assert line.startswith("  next: read references/ship-step.md"), (cls, n, line)
+put_handoff("APPROVE")
 t, f = ship_facts(2)
 assert f["ship_changes"] is False
 assert c.next_line(t, f, {}).startswith("  next: read references/ship-step.md"), c.next_line(t, f, {})

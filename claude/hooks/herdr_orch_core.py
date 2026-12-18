@@ -5355,7 +5355,21 @@ def _pinned_ship_changes(rd, task_id, task):
     """True when the pinned ship handoff says CHANGES at the review pin."""
     h = task_ship_handoff(rd, task_id, task)
     return bool(h and h.get("verdict") == "CHANGES"
-                and h.get("head_sha") == task.get("review_head_sha"))
+                and h.get("head_sha") == task.get("review_head_sha")
+                and _handoff_report_class(rd, task_id, task, h) == "full")
+
+
+def _handoff_report_class(rd, task_id, task, handoff):
+    """The class in the handoff's report.json, or None when missing or unreadable."""
+    launch_dir = ship_launch_dir(rd, task_id, task.get("ship_launch_id"))
+    path = handoff.get("report_path")
+    try:
+        if launch_dir is None or not path or not contained(path, launch_dir):
+            return None
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+        return report.get("class") if isinstance(report, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def _auto_repairs_left(task) -> bool:
@@ -5368,7 +5382,7 @@ def apply_auto_repairs(rec, prior) -> None:
     """Count repair rounds: +1 on entering changes-requested, 0 on merged."""
     prior_rec = prior if isinstance(prior, dict) else {}
     count = prior_rec.get("auto_repairs", 0)
-    count = count if type(count) is int and count >= 0 else 0
+    count = count if type(count) is int and count >= 0 else AUTO_REPAIR_LIMIT
     if rec.get("status") == "merged":
         count = 0
     elif rec.get("status") == "changes-requested" and prior_rec.get("status") != "changes-requested":
