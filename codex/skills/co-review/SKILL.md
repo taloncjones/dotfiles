@@ -1,6 +1,6 @@
 ---
 name: co-review
-description: Freeze a finished change, collect two or four independent review seats by change class, and evaluate one fail-closed final-gate report.
+description: Freeze a finished change, collect one to four independent review seats by change class, and evaluate one fail-closed final-gate report.
 ---
 
 # Co-Review
@@ -72,6 +72,13 @@ needs no new round (carry-forward). When the `prepare` output's `behind_by`
 is nonzero, add one line to each seat prompt and the final summary:
 "Behind <base_ref> by <n> commits; the reviewed tree is git's merge of the
 head with the live base." It is never a finding.
+Before the snapshot, classify the repository: run
+`uv run --no-project python "$GATE_REPORT" seat-set --repo "$REPO"`. A
+`claude_only` answer (a work repository, or any error) means this Codex
+controller must not review it, because its seats and probes would send code to
+the personal Codex account. A claude_only seat set stops this Codex adapter INCOMPLETE before any seat or probe.
+Run the Claude adapter (`claude/skills/co-review/SKILL.md`) from a Claude
+session instead.
 Prepare and verify one frozen snapshot with `review.py prepare` and
 `review.py verify`; a dirty source is still frozen for findings, but a committed
 tree mismatch makes approval incomplete. A local no-PR review cannot fabricate a

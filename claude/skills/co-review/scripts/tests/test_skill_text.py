@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -25,6 +26,13 @@ SHIP_STEP = (REPO / "claude/skills/herdr-orchestration/references/ship-step.md")
 DIRECTOR_MERGE = (REPO / "claude/skills/herdr-orchestration/references/director-merge.md").read_text(encoding="utf-8")
 BRIEF = (REPO / "claude/skills/herdr-orchestration/references/brief-template.md").read_text(encoding="utf-8")
 PR_READY = (REPO / "claude/commands/pr-ready.md").read_text(encoding="utf-8")
+
+
+def _standard_identity(directory):
+    """An expected identity whose seat set allows Codex, for blocks that read it."""
+    path = Path(directory) / "expected-standard.json"
+    path.write_text(json.dumps({"seat_set": "standard"}), encoding="utf-8")
+    return str(path)
 
 
 def _extract_block(text, contains_needle):
@@ -217,6 +225,7 @@ class CoReviewSkillText(unittest.TestCase):
                 jsonlib.dumps({"status": "success"}), encoding="utf-8"
             )
             env = {**__import__("os").environ, "RUN_DIR": str(run_dir),
+                   "EXPECTED_IDENTITY": _standard_identity(run_dir),
                    "SUBSTITUTE": substitute, "CLAUDE_ROOT": str(run_dir)}
             return sp.run([shell, "-c", script], capture_output=True, text=True, env=env)
 
@@ -283,7 +292,7 @@ class CoReviewSkillText(unittest.TestCase):
             env = {**__import__("os").environ, "RUN_DIR": str(run_dir), "CLAUDE_ROOT": str(run_dir),
                    "EXPECTED_IDENTITY": str(run_dir / "expected.json"),
                    "OVERRIDE_DECISION": "5940b9805e78", "OVERRIDE_SEATS": "codex breaker"}
-            (run_dir / "expected.json").write_text(jsonlib.dumps({"run_id": "r"}), encoding="utf-8")
+            (run_dir / "expected.json").write_text(jsonlib.dumps({"run_id": "r", "seat_set": "standard"}), encoding="utf-8")
             (run_dir / "probe.prompt").write_text("Reply ok\n", encoding="utf-8")
             for key, seat in (("CODEX", "codex"), ("BREAKER", "breaker")):
                 attempt = root / f"{seat}.runtime.json"
@@ -376,7 +385,7 @@ class CoReviewSkillText(unittest.TestCase):
             for name, obj in files.items():
                 (run_dir / name).write_text(jsonlib.dumps(obj), encoding="utf-8")
             env = {**__import__("os").environ, "RUN_DIR": str(run_dir), "CLASS": "full",
-                   "CLAUDE_ROOT": str(run_dir)}
+                   "EXPECTED_IDENTITY": _standard_identity(run_dir), "CLAUDE_ROOT": str(run_dir)}
             return sp.run([shell, "-c", script], capture_output=True, text=True, env=env)
 
         for shell in ("bash", "zsh"):
@@ -436,7 +445,8 @@ class CoReviewSkillText(unittest.TestCase):
             with self.subTest(shell=shell), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / "bin").mkdir()
-                (root / "bin/uv").write_text("#!/bin/sh\nshift 3\nexec \"$@\"\n")
+                (root / "bin/uv").write_text(
+                    "#!/bin/sh\nshift 3\ncase \"$1\" in -c) exec python3 \"$@\" ;; esac\nexec \"$@\"\n")
                 (root / "runner").write_text(
                     "#!/bin/sh\nsleep 1\necho '{\"status\":\"success\"}'\n")
                 for name in ("bin/uv", "runner"):
@@ -445,7 +455,8 @@ class CoReviewSkillText(unittest.TestCase):
                 run_dir.mkdir()
                 env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}",
                            RUNNER=str(root / "runner"), RUN_DIR=str(run_dir),
-                           CLASS="full", CODEX_ROOT=td, CLAUDE_ROOT=td)
+                           CLASS="full", CODEX_ROOT=td, CLAUDE_ROOT=td,
+                           EXPECTED_IDENTITY=_standard_identity(td))
                 launched = subprocess.run([shell, "-c", launch], env=env, check=True,
                                           capture_output=True, text=True, timeout=30)
                 pid = int((run_dir / "codex.pid").read_text().split()[0])
@@ -619,7 +630,7 @@ class CoReviewSkillText(unittest.TestCase):
             self.assertEqual(order, sorted(order))
 
     def test_co_review_branches_probes_and_seats_on_delta(self):
-        for needle in ('if [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; then', 'if [ "$CLASS" = "full" ]; then',
+        for needle in ('if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; }; then', 'if [ "$CLASS" = "full" ]; then',
                        '[ "$CLASS" = "delta" ] && SEATS="claude verifier"',
                        "Delta tier: only the claude reviewer seat.",
                        "The delta tier runs `claude` and `verifier`"):
@@ -673,6 +684,7 @@ class CoReviewSkillText(unittest.TestCase):
                         (run_dir / "ci-envelope.json").write_text(
                             jsonlib.dumps({"sha256": digest}), encoding="utf-8")
                     env = {**os.environ, "RUN_DIR": str(run_dir), "CLASS": cls,
+                           "EXPECTED_IDENTITY": _standard_identity(run_dir),
                            "REVIEW_ROOT": str(REPO)}
                     result = subprocess.run([shell, "-c", script], capture_output=True,
                                             text=True, env=env)
@@ -696,7 +708,7 @@ class CoReviewSkillText(unittest.TestCase):
         for needle in ('[ "$CLASS" = "lessons" ] && SEATS="verifier"',
                        '"$GATE_REPORT" lessons-check',
                        '--file "$CODEX_ROOT/claude/rules/personal/agent-lessons.md"',
-                       'if [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; then',
+                       'if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; }; then',
                        'if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then',
                        "The lessons tier runs only `verifier`",
                        "falls back to `CLASS=light`"):
@@ -998,6 +1010,122 @@ class SmallTierTextTests(unittest.TestCase):
         self.assertIn("`class` `delta` or `small`", SHIP_STEP)
         self.assertIn("ship.small", (REPO / "claude/skills/herdr-orchestration/references/state-layout.md")
                       .read_text(encoding="utf-8"))
+
+    def _trace_launches(self, cls, identity, shell_seat_set=None):
+        """(runtime, role, prompt stem) launches and Codex quota calls from the runner blocks."""
+        stub = (
+            "import json, os, sys\n"
+            "with open(os.environ['STUB_LOG'], 'a') as log:\n"
+            "    log.write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:2] == ['run']:\n"
+            "    print(json.dumps({'status': 'success', 'result': 'ok', 'errors': []}))\n"
+        )
+        blocks = [b for b in re.findall(r"^```bash\n(.*?)^```$", CO_REVIEW, re.M | re.S)
+                  if '"$RUNNER" run' in b or '"$CODEX_QUOTA"' in b]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run_dir = root / "run"
+            run_dir.mkdir()
+            for name in ("runner.py", "codex_quota.py"):
+                (root / name).write_text(stub, encoding="utf-8")
+            log = root / "log.jsonl"
+            log.write_text("", encoding="utf-8")
+            expected = run_dir / "expected.json"
+            if identity != "<missing>":
+                body = {"class": cls}
+                if identity is not None:
+                    body["seat_set"] = identity
+                expected.write_text(json.dumps(body), encoding="utf-8")
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("SEAT_SET", "SUBSTITUTE", "OVERRIDE_SEATS")}
+            env.update({"RUN_DIR": str(run_dir), "CLAUDE_ROOT": str(root), "CODEX_ROOT": str(root),
+                        "CLASS": cls, "RUNNER": str(root / "runner.py"),
+                        "CODEX_QUOTA": str(root / "codex_quota.py"), "STUB_LOG": str(log),
+                        "PYTHON": sys.executable, "EXPECTED_IDENTITY": str(expected)})
+            if shell_seat_set is not None:
+                env["SEAT_SET"] = shell_seat_set
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            uv_stub = bin_dir / "uv"
+            uv_stub.write_text('#!/bin/sh\nshift 3\nexec "$PYTHON" "$@"\n', encoding="utf-8")
+            uv_stub.chmod(0o755)
+            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            for block in blocks:
+                script = block + "\nwait\n"
+                subprocess.run(["bash", "-c", script], env=env, cwd=td, capture_output=True,
+                               text=True, timeout=120)
+            calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+        launches = sorted(
+            (c[c.index("--runtime") + 1], c[c.index("--role") + 1],
+             Path(c[c.index("--prompt-file") + 1]).stem)
+            for c in calls if c[0] == "runner.py" and c[1:2] == ["run"])
+        return launches, [c for c in calls if c[0] == "codex_quota.py"]
+
+    def test_co_review_claude_only_launches_no_codex_seat_or_quota_call(self):
+        probe_skeptic = ("claude", "skeptic", "probe")
+        verifier = ("claude", "skeptic", "verifier")
+        want = {
+            "full": [probe_skeptic, ("claude", "reviewer", "probe"),
+                     ("claude", "development_reviewer", "probe"), ("claude", "reviewer", "claude"),
+                     ("claude", "development_reviewer", "breaker"), verifier],
+            "light": [probe_skeptic, verifier],
+            "small": [probe_skeptic, verifier],
+            "delta": [probe_skeptic, ("claude", "reviewer", "probe"),
+                      ("claude", "reviewer", "claude"), verifier],
+            "lessons": [probe_skeptic, verifier],
+        }
+        for cls, launches in want.items():
+            with self.subTest(cls=cls):
+                got, quota = self._trace_launches(cls, "claude_only")
+                self.assertEqual(got, sorted(launches))
+                self.assertEqual(quota, [])
+
+    def test_co_review_unreadable_seat_set_gives_claude_only(self):
+        for label, identity, shell in (("stale shell standard", "claude_only", "standard"),
+                                       ("no seat_set key", None, None),
+                                       ("no identity file", "<missing>", None),
+                                       ("unknown value", "bogus", None)):
+            with self.subTest(case=label):
+                got, quota = self._trace_launches("full", identity, shell)
+                self.assertNotIn("codex", [runtime for runtime, _, _ in got])
+                self.assertEqual(quota, [])
+
+    def test_co_review_standard_seat_set_keeps_todays_full_launches(self):
+        got, quota = self._trace_launches("full", "standard")
+        self.assertEqual(got, sorted([
+            ("codex", "reviewer", "probe"), ("claude", "skeptic", "probe"),
+            ("claude", "reviewer", "probe"), ("codex", "skeptic", "probe"),
+            ("codex", "reviewer", "codex"), ("claude", "reviewer", "claude"),
+            ("codex", "skeptic", "breaker"), ("claude", "skeptic", "verifier")]))
+        self.assertTrue(quota)
+
+    def test_co_review_classifies_the_seat_set_before_any_probe(self):
+        flat = " ".join(CO_REVIEW.split())
+        call = '"$GATE_REPORT" seat-set --repo "$REPO"'
+        self.assertIn(call, CO_REVIEW)
+        self.assertLess(CO_REVIEW.index(call), CO_REVIEW.index("Probe every runner route"))
+        self.assertIn('The final summary adds one line: "Seat set: <seat_set>".', flat)
+
+    def test_co_review_claude_only_prompts_carry_breaker_and_sole_seat_sections(self):
+        body = _extract_block(CO_REVIEW, "ci.json: %s sha256=%s").split("\n", 1)[1]
+        script = 'uv() { shift 3; "$PYTHON" "$@"; }\n' + f'PYTHON="{sys.executable}"\n' + body
+        for cls, seats in (("full", ["breaker", "claude", "verifier"]), ("small", ["verifier"])):
+            with self.subTest(cls=cls), tempfile.TemporaryDirectory() as td:
+                run_dir = Path(td)
+                identity = run_dir / "expected.json"
+                identity.write_text(json.dumps({"seat_set": "claude_only"}), encoding="utf-8")
+                env = {**os.environ, "RUN_DIR": td, "CLASS": cls, "EXPECTED_IDENTITY": str(identity),
+                       "REVIEW_ROOT": str(REPO)}
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                prompts = sorted(p.name for p in run_dir.glob("*.prompt"))
+                self.assertEqual(prompts, sorted(f"{seat}.prompt" for seat in seats))
+                breaker = (run_dir / "breaker.prompt") if cls == "full" else None
+                if breaker:
+                    self.assertIn("## Breaker", breaker.read_text(encoding="utf-8"))
+                    self.assertNotIn("## Sole seat", (run_dir / "verifier.prompt").read_text(encoding="utf-8"))
+                else:
+                    self.assertIn("## Sole seat", (run_dir / "verifier.prompt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

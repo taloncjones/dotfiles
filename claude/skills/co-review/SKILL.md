@@ -1,6 +1,6 @@
 ---
 name: co-review
-description: Freeze a finished change, collect two or four independent review seats by change class, and evaluate one fail-closed final-gate report.
+description: Freeze a finished change, collect one to four independent review seats by change class, and evaluate one fail-closed final-gate report.
 ---
 
 # Co-Review
@@ -132,6 +132,38 @@ referenced by the report's `preconditions` fields defined by `schema`. Write
 `CLASS` into the expected identity's `class` field before any seat runs.
 A `small` class also writes `small: {max_files, max_lines, sensitive_paths}`
 there, with the exact values passed to `classify`.
+
+Classify the repository once, in this block that launches no runtime. Codex
+runs on the personal account, so a work repository never sends code to a Codex
+seat or probe. `seat-set` answers `standard` only when the account classifier
+(`workflow_context.account_scope`) says the repository is personal; every
+other answer, error or missing path is `claude_only`. The block writes
+`seat_set` into the expected identity through a temp file and rename, and
+writes `standard` only when `seat-set.json` parses and names it. A later
+rewrite of `class` (delta, the no-CI fallbacks) keeps `seat_set`. Never
+set `seat_set` by hand, and never change it after this block.
+
+```bash
+uv run --no-project python "$GATE_REPORT" seat-set --repo "$REPO" >"$RUN_DIR/seat-set.json" || true
+uv run --no-project python - "$EXPECTED_IDENTITY" "$RUN_DIR/seat-set.json" <<'PY' || exit 2
+import json
+import os
+import sys
+
+path, found = sys.argv[1:3]
+try:
+    with open(found) as handle:
+        seat_set = json.load(handle).get("seat_set")
+except (OSError, ValueError, AttributeError):
+    seat_set = None
+with open(path) as handle:
+    expected = json.load(handle)
+expected["seat_set"] = "standard" if seat_set == "standard" else "claude_only"
+with open(path + ".tmp", "w") as handle:
+    json.dump(expected, handle)
+os.replace(path + ".tmp", path)
+PY
+```
 
 For a follow-up, also supply each seat the retained initial report and actual
 artifact paths/digests, prior head/base/tree, repair delta and affected callers.
@@ -319,6 +351,17 @@ Its printed `sha256` is the report's `conversation.sha256`.
 
 ## Dispatch and collect seats
 
+Every block below that can launch a runtime or call `codex_quota.py` opens by
+re-reading `seat_set` from the expected identity (the first lines of its
+block); shell state does not persist between tool calls, so no block trusts an
+inherited `SEAT_SET`. A `claude_only` gate (a work repository) launches no
+Codex probe, seat, quota call, substitute or owner override, and runs these
+seats: full = `claude` (reviewer route), `breaker` (the Claude
+`development_reviewer` route, adversarial framing) and `verifier`; light and
+small = `verifier` only, which also reviews the diff itself; delta = `claude`
+and `verifier`; lessons = `verifier`. The rest of this section describes the
+`standard` seat set unless it says otherwise.
+
 The full tier runs `claude`, `codex`, and `breaker`, then `verifier`. The
 light tier runs `codex` and `verifier`: the `codex` reviewer command below,
 then the verifier with that one finder artifact; skip `claude` and `breaker`.
@@ -345,13 +388,19 @@ gate still makes its own live Codex probe. Each helper call ends in `|| true`
 so a helper fault never changes a verdict.
 
 ```bash
-uv run --no-project python "$CODEX_QUOTA" check >"$RUN_DIR/codex-quota-before.json" || true
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
+[ "$SEAT_SET" = standard ] && uv run --no-project python "$CODEX_QUOTA" check >"$RUN_DIR/codex-quota-before.json" || true
 ```
 
 ```bash
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
 echo "probes $(date +%s)" >>"$RUN_DIR/seat-timing.txt"
 printf 'Reply ok\n' >"$RUN_DIR/probe.prompt"
-if [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; then
+if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; }; then
   uv run --no-project python "$RUNNER" run \
     --runtime codex --role reviewer --risk normal --provisional \
     --cwd "$CODEX_ROOT" --sandbox read-only --timeout-secs 60 \
@@ -367,14 +416,20 @@ if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then
     --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
     --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-reviewer.json" &
 fi
-if [ "$CLASS" = "full" ]; then
+if [ "$SEAT_SET" = standard ] && [ "$CLASS" = "full" ]; then
   uv run --no-project python "$RUNNER" run \
     --runtime codex --role skeptic --risk normal --provisional \
     --cwd "$CODEX_ROOT" --sandbox read-only --timeout-secs 60 \
     --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-codex-skeptic.json" &
 fi
+if [ "$SEAT_SET" = claude_only ] && [ "$CLASS" = "full" ]; then
+  uv run --no-project python "$RUNNER" run \
+    --runtime claude --role development_reviewer --risk normal --provisional \
+    --cwd "$CLAUDE_ROOT" --sandbox read-only --timeout-secs 60 \
+    --prompt-file "$RUN_DIR/probe.prompt" >"$RUN_DIR/probe-claude-breaker.json" &
+fi
 wait
-uv run --no-project python "$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-probes.json" || true
+[ "$SEAT_SET" = standard ] && uv run --no-project python "$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-probes.json" || true
 uv run --no-project python - "$RUN_DIR"/probe-*.json <<'PY' || exit 2
 import json
 import sys
@@ -396,6 +451,9 @@ PY
 ```
 
 ### Substitute a failed Codex probe
+
+`standard` seat set only: a `claude_only` gate has no Codex probe to
+substitute, and both blocks below end at once.
 
 A Codex probe that failed on a usage limit is substituted with no operator
 decision. The probe block's failure check exits 2 first; run this section
@@ -420,7 +478,11 @@ is fresh-run only: after an interrupted probe or substitute sequence, leave the
 `RUN_DIR` as it is and start a fresh gate.
 
 ```bash
-SUBSTITUTE=$(uv run --no-project python "$CODEX_QUOTA" substitutes --run-dir "$RUN_DIR" --class "$CLASS") || SUBSTITUTE=
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
+SUBSTITUTE=
+[ "$SEAT_SET" = standard ] && { SUBSTITUTE=$(uv run --no-project python "$CODEX_QUOTA" substitutes --run-dir "$RUN_DIR" --class "$CLASS") || SUBSTITUTE=; }
 ```
 
 When `SUBSTITUTE` is empty and the failures are Codex auth or availability,
@@ -436,6 +498,10 @@ each member's probe out of the `probe-*` glob into its
 probe on the Claude route to confirm it is available before the seat runs.
 
 ```bash
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
+[ "$SEAT_SET" = standard ] || exit 0
 # SUBSTITUTE names exactly the seats whose own Codex probe failed on quota,
 # auth or availability: "codex" and/or (full tier) "breaker". The literal
 # word list keeps this loop the same in bash and zsh.
@@ -475,6 +541,10 @@ PY
 
 ### Owner override after a Codex content refusal
 
+`standard` seat set only. A `claude_only` gate never applies a ship brief's
+`herdr-ship-owner-override:` line (there is no Codex seat to override); skip
+this section and the final summary says the override was not applied.
+
 Applies only when the herdr ship brief carries a
 `herdr-ship-owner-override: <decision id>` line. Use the override only from
 the brief's `herdr-ship-owner-override:` and `herdr-ship-override-attempt:`
@@ -503,6 +573,10 @@ block, set `SUBSTITUTE` to `OVERRIDE_SEATS` so the seat block below routes
 those seats to Claude.
 
 ```bash
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
+[ "$SEAT_SET" = standard ] || exit 0
 # Literal word lists keep this the same in bash and zsh.
 uv run --no-project python - "$EXPECTED_IDENTITY" "$OVERRIDE_DECISION" "$OVERRIDE_SEATS" \
   "$CODEX_ATT_SHA" "$CODEX_REP_SHA" "$BREAKER_ATT_SHA" "$BREAKER_REP_SHA" <<'PY' || exit 2
@@ -593,7 +667,10 @@ its reset; the gate is `INCOMPLETE`.
 When `codex-quota-before.json` reports `valid: true`, or either
 `codex-quota-probes.json` or `codex-quota-seats.json` reports `action: wrote`,
 the final summary adds one line: "Codex usage limit recorded until <reset_at>".
-Read each copy only when it parses; otherwise omit the line.
+Read each copy only when it parses; otherwise omit the line (a `claude_only`
+gate writes none). The final summary adds one line: "Seat set: <seat_set>".
+When a `claude_only` gate's brief carried an owner override, the summary also
+says it was not applied.
 
 ```bash
 RUBRIC="$REVIEW_ROOT/claude/skills/co-review/references/failure-classes.md"
@@ -610,11 +687,20 @@ if [ -f "$RUN_DIR/conversation-envelope.json" ]; then
   CONV_SHA256=$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$RUN_DIR/conversation-envelope.json") || exit 2
 fi
 FENCE=$(printf '\140\140\140')
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
 SEATS="claude codex breaker verifier"
 [ "$CLASS" = "light" ] && SEATS="codex verifier"
 [ "$CLASS" = "small" ] && SEATS="codex verifier"
 [ "$CLASS" = "delta" ] && SEATS="claude verifier"
 [ "$CLASS" = "lessons" ] && SEATS="verifier"
+# claude_only: no codex seat; the breaker runs on Claude; light and small keep the verifier.
+if [ "$SEAT_SET" = claude_only ]; then
+  [ "$CLASS" = "full" ] && SEATS="claude breaker verifier"
+  [ "$CLASS" = "light" ] && SEATS="verifier"
+  [ "$CLASS" = "small" ] && SEATS="verifier"
+fi
 # A literal word list: the coordinator's zsh does not word-split $SEATS.
 for seat in claude codex breaker verifier; do
   case " $SEATS " in *" $seat "*) ;; *) continue ;; esac
@@ -662,6 +748,19 @@ for seat in claude codex breaker verifier; do
       "gap. Read-only inspection commands may be listed in tests, which may be empty." \
       "Finish within 270 seconds." >>"$RUN_DIR/$seat.prompt"
   fi
+  if [ "$SEAT_SET" = claude_only ] && [ "$seat" = breaker ]; then
+    printf '%s\n' "" "## Breaker" "" \
+      "You are the adversarial seat. Do not write a second general review. Look for" \
+      "a concrete way each changed behavior fails: build a disposable fixture, run" \
+      "the code with the input that should break it, and report an executable" \
+      "counterexample (the command and its output) for every finding. A suspicion" \
+      "with no counterexample is an advisory at most." >>"$RUN_DIR/$seat.prompt"
+  fi
+  if [ "$SEAT_SET" = claude_only ] && [ "$seat" = verifier ] && { [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; }; then
+    printf '%s\n' "" "## Sole seat" "" \
+      "No finder seat ran. Review the frozen diff yourself with the adversarial" \
+      "method first, then test your own material claims before you report them." >>"$RUN_DIR/$seat.prompt"
+  fi
 done
 ```
 
@@ -671,7 +770,8 @@ record, so no call is held open on a shared `wait` and one seat never holds
 the others. After the launch block the coordinator
 re-runs the collect block until it prints `collected`; one run waits at most
 540 seconds and exits 3 while a seat still runs. Set `COLLECT` per pass to
-that pass's seats (full: `claude codex breaker`; light and small: `codex`; delta:
+that pass's seats (full: `claude codex breaker`, or `claude breaker` when
+`claude_only`; light and small: `codex`, or none when `claude_only`; delta:
 `claude`; lessons: none, so skip the pass), then `verifier`. Record each
 `incomplete: <seat>` as a missing seat. The collect block sends SIGTERM after
 the 1200-second deadline plus a 60-second grace (1260 seconds) and SIGKILL at
@@ -683,19 +783,25 @@ a new `RUN_DIR` with a new `run_id`, and nothing is relaunched into an
 existing `RUN_DIR`. Worst case is about 41 minutes: probes, finders, then the verifier.
 
 ```bash
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
 SEAT_SECS=1200
 [ "$CLASS" = "small" ] && SEAT_SECS=270
 # A Codex-routed seat runs on Claude only when the substitute block above
 # named it in SUBSTITUTE; otherwise it takes its normal Codex route.
 CODEX_SEAT_RUNTIME=codex CODEX_SEAT_ROOT=$CODEX_ROOT
 case " ${SUBSTITUTE:-} " in *" codex "*) CODEX_SEAT_RUNTIME=claude CODEX_SEAT_ROOT=$CLAUDE_ROOT ;; esac
-BREAKER_SEAT_RUNTIME=codex BREAKER_SEAT_ROOT=$CODEX_ROOT
+BREAKER_SEAT_RUNTIME=codex BREAKER_SEAT_ROOT=$CODEX_ROOT BREAKER_ROLE=skeptic
 case " ${SUBSTITUTE:-} " in *" breaker "*) BREAKER_SEAT_RUNTIME=claude BREAKER_SEAT_ROOT=$CLAUDE_ROOT ;; esac
+# claude_only: the breaker is a Claude development_reviewer seat; no codex seat.
+[ "$SEAT_SET" = claude_only ] && { BREAKER_SEAT_RUNTIME=claude BREAKER_SEAT_ROOT=$CLAUDE_ROOT BREAKER_ROLE=development_reviewer; }
 # Light tier: only the codex reviewer seat. Full tier: also claude and breaker.
 # Small tier: the same single codex reviewer seat as light.
 # Delta tier: only the claude reviewer seat.
 # Lessons tier: no finder seat; only the verifier runs.
-if [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; then
+# claude_only light and small: no finder seat either; only the verifier runs.
+if [ "$SEAT_SET" = standard ] && { [ "$CLASS" = "full" ] || [ "$CLASS" = "light" ] || [ "$CLASS" = "small" ]; }; then
   nohup uv run --no-project python "$RUNNER" run \
     --runtime "$CODEX_SEAT_RUNTIME" --role reviewer --risk normal --provisional \
     --cwd "$CODEX_SEAT_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
@@ -711,7 +817,7 @@ if [ "$CLASS" = "full" ] || [ "$CLASS" = "delta" ]; then
 fi
 if [ "$CLASS" = "full" ]; then
   nohup uv run --no-project python "$RUNNER" run \
-    --runtime "$BREAKER_SEAT_RUNTIME" --role skeptic --risk normal --provisional \
+    --runtime "$BREAKER_SEAT_RUNTIME" --role "$BREAKER_ROLE" --risk normal --provisional \
     --cwd "$BREAKER_SEAT_ROOT" --sandbox read-only --timeout-secs "$SEAT_SECS" \
     --prompt-file "$RUN_DIR/breaker.prompt" >"$RUN_DIR/breaker.runtime.json" 2>"$RUN_DIR/breaker.runtime.err" &
   echo "$! $(date +%s)" >"$RUN_DIR/breaker.pid"
@@ -732,11 +838,15 @@ Record the seat usage-limit marker only after the finder collect pass prints
 launch:
 
 ```bash
-uv run --no-project python "$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-seats.json" || true
+# Fail safe: only an explicit "standard" in the expected identity allows Codex.
+SEAT_SET=claude_only
+[ "$(uv run --no-project python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("seat_set"))' "$EXPECTED_IDENTITY" 2>/dev/null)" = standard ] && SEAT_SET=standard
+[ "$SEAT_SET" = standard ] && uv run --no-project python "$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-seats.json" || true
 ```
 
-After every finder artifact exists (full: `claude`, `codex`, `breaker`; light
-and small: `codex`; delta: `claude`; lessons: none, so the verifier starts
+After every finder artifact exists (full: `claude`, `codex`, `breaker`, or
+`claude` and `breaker` when `claude_only`; light and small: `codex`, or none
+when `claude_only`; delta: `claude`; lessons: none, so the verifier starts
 once the probes pass) and its digest is recorded, run the verifier with role `skeptic` and
 the same frozen snapshot. Its prompt also contains the finder artifact
 paths/digests and all known blockers; it tests their material claims
@@ -824,8 +934,9 @@ and copy the verifier block's `responses` verbatim into `report.responses`;
 omit both for a local no-PR review. `schema` lists their fields. Copy each seat's Structure fit findings into `findings` with
 `category: "structure"` and their `proposed_layout`, as `schema` lists. Keep
 every path report-relative. Populate the `seats` entries
-for `CLASS` (`schema` lists `light_seats` and `full_seats`) and set
-`report.class` to `CLASS`; put their raw runtime JSON paths and observed
+for `CLASS` (`schema` lists `light_seats` and `full_seats`, and
+`claude_only_seats` for a work repository), set `report.class` to `CLASS`
+and copy `expected.seat_set` into `report.seat_set` unchanged; put their raw runtime JSON paths and observed
 metadata in the fields named by the schema. Copy each seat's findings and coverage from its `co-review-seat` block.
 The coordinator never writes a `co-review-seat` block for a seat. Never replace a
 failed runtime result with coordinator prose. Token presence is advisory context;
