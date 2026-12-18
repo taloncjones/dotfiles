@@ -59,7 +59,7 @@ def _assert_each_launch_is_its_own_job(testcase, block, seats):
     lines = [line.strip() for line in block.splitlines()]
     testcase.assertNotIn("wait", lines, "a seat block must not contain wait")
     for seat in seats:
-        launch = f'--prompt-file "$RUN_DIR/{seat}.prompt" >"$RUN_DIR/{seat}.runtime.json" 2>"$RUN_DIR/{seat}.runtime.err" &'
+        launch = f'--prompt-file "$RUN_DIR/{seat}.prompt" >"$RUN_DIR/{seat}.runtime.json" 2>"$RUN_DIR/{seat}.runtime.err" </dev/null &'
         positions = [i for i, line in enumerate(lines) if line.endswith(launch)]
         testcase.assertEqual(len(positions), 1, f"{seat} must launch exactly once")
         testcase.assertEqual(lines[positions[0] + 1], f'echo "$! $(date +%s)" >"$RUN_DIR/{seat}.pid"')
@@ -335,7 +335,7 @@ class CoReviewSkillText(unittest.TestCase):
         self.assertIn('CODEX_QUOTA="$REVIEW_ROOT/claude/skills/co-review/scripts/codex_quota.py"',
                       CO_REVIEW)
         check = CO_REVIEW.index('"$CODEX_QUOTA" check')
-        probes = CO_REVIEW.index('>"$RUN_DIR/probe-codex-reviewer.json" &')
+        probes = CO_REVIEW.index('>"$RUN_DIR/probe-codex-reviewer.json" </dev/null &')
         probe_record = CO_REVIEW.index('"$CODEX_QUOTA" record --run-dir "$RUN_DIR" >"$RUN_DIR/codex-quota-probes.json"')
         failure_check = CO_REVIEW.index('probe-*.json <<')
         finders = CO_REVIEW.index('--prompt-file "$RUN_DIR/codex.prompt"')
@@ -646,6 +646,20 @@ class CoReviewSkillText(unittest.TestCase):
         for needle in ("### Delta tier", "The delta tier runs `claude` and `verifier`",
                        'escalate: "full"', "cumulative from the full head"):
             self.assertIn(needle, policy)
+
+    def test_background_gate_launches_take_stdin_from_dev_null(self):
+        for name, text, floor in (("claude", CO_REVIEW, 9), ("codex", MIRROR, 5)):
+            blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+            launches = [line for block in blocks for line in block.splitlines()
+                        if line.rstrip().endswith(" &")]
+            self.assertGreaterEqual(len(launches), floor, name)
+            for line in launches:
+                self.assertIn("</dev/null", line, f"{name}: {line.strip()}")
+        ci = _extract_block(CO_REVIEW, '"$GATE_REPORT" ci-capture')
+        for needle in ('gh pr checks "$PR"', '"$GATE_REPORT" ci-capture'):
+            rows = [line for line in ci.splitlines() if needle in line]
+            self.assertEqual(len(rows), 1, needle)
+            self.assertIn("</dev/null", rows[0])
 
     def test_co_review_captures_ci_before_probes(self):
         block = _extract_block(CO_REVIEW, '"$GATE_REPORT" ci-capture')

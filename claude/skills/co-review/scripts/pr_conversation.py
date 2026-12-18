@@ -42,7 +42,7 @@ def _ready_gate():
 def gh_json(args: list[str], cwd: str) -> object:
     """Run gh in cwd and parse its JSON output; ValueError on any failure."""
     proc = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True,
-                          timeout=120, check=False)
+                          timeout=120, check=False, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         raise ValueError(f"gh {args[0]} exited {proc.returncode}: {proc.stderr.strip()[-200:]}")
     return json.loads(proc.stdout)
