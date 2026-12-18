@@ -11814,6 +11814,7 @@ refuse 'reset json must be a JSON object whose task_id equals --new-task-id' --t
 refuse 'reset json must be a JSON object whose task_id equals --new-task-id' --task-id td-a --new-task-id td-a3 --json '[]'
 refuse 'a reset opens with no dispatch history; append rows with write-task' --task-id td-a --new-task-id td-a3 --json '{"task_id":"td-a3","workers":[{"phase":"implement"}]}'
 refuse 'reset_from is set by the verb' --task-id td-a --new-task-id td-a3 --json '{"task_id":"td-a3","reset_from":"td-a"}'
+refuse 'auto_repairs is written only by write-task' --task-id td-a --new-task-id td-a3 --json '{"task_id":"td-a3","auto_repairs":"x"}'
 refuse 'no task record to reset' --task-id td-zz --new-task-id td-a3 --json '{"task_id":"td-a3"}'
 refuse 'reset target already exists' --task-id td-a --new-task-id td-a2 --json '{"task_id":"td-a2"}'
 printf '{}' > "$TASKS/td-b.done.json"
@@ -15070,6 +15071,209 @@ assert c.next_line({}, facts, ctx) == ("  next: read references/ship-step.md (Sh
                                        "then dispatch-gate --phase ship"), c.next_line({}, facts, ctx)
 PY
 
+check "next: blocking findings print auto-repair, advisories keep the ask" <<PY
+$LOAD
+ctx = {"repo_slug": "slug-x", "repo_path": "/r", "runtime": "claude", "personal": False,
+       "session": "S", "fence": 7}
+facts = {"task_id": "td-a", "action": "changes-requested", "head": "abcdef0123" + "0" * 30,
+         "ws": "w1", "repair_auto": True}
+line = c.next_line({}, facts, ctx)
+assert line.startswith("  next: read references/auto-actions.md") and "(auto-repair)" in line, line
+facts["action"] = "ship"
+line = c.next_line({}, facts, ctx)
+assert "(auto-repair)" in line, line
+facts.update(action="changes-requested", repair_auto=False)
+assert c.next_line({}, facts, ctx).startswith("  next: ask Review at abcdef0"), c.next_line({}, facts, ctx)
+facts.update(action="ship", ship_changes=False)
+assert c.next_line({}, facts, ctx).startswith("  next: read references/ship-step.md"), c.next_line({}, facts, ctx)
+facts["ship_changes"] = True
+assert c.next_line({}, facts, ctx) == ("  next: ask Ship gate at abcdef0 requested changes after two "
+                                       "repair rounds: repair again, or return the task to design?"), c.next_line({}, facts, ctx)
+PY
+
+check "checkin_facts: repair_auto follows the review record's blocking count" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+def facts_for(blocking):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "review-dispatched", "base_sha": head,
+            "worktree": repo, "review_head_sha": head,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "review", "workspace_id": "w2"}]}
+    review = {"task_id": "PROJ-1", "workspace_id": "w2", "phase": "review",
+              "outcome": "changes-requested", "reviewed_head_sha": head, "blocking_count": blocking}
+    open(os.path.join(rd, "tasks", "PROJ-1.review.json"), "w").write(json.dumps(review))
+    poll = {"live": {"w1": "done", "w2": "done"}, "known": {"w1", "w2"}, "worktrees": {}, "agents": {}}
+    return c.checkin_facts(rd, task, poll, c.state_root().parent)
+blocking, advisory = facts_for(1), facts_for(0)
+assert blocking["action"] == "changes-requested" and blocking["repair_auto"] is True, blocking
+assert advisory["action"] == "changes-requested" and advisory["repair_auto"] is False, advisory
+PY
+
+check "checkin_facts: stale review record and the repair counter stop auto-repair" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+def facts_for(reviewed_head=head, retired=False, repairs=0):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "review-dispatched", "base_sha": head,
+            "worktree": repo, "review_head_sha": head, "auto_repairs": repairs,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "review", "workspace_id": "w2", "launch_id": "R1"}]}
+    if retired:
+        task["retired_review_launch_ids"] = ["R1"]
+    review = {"task_id": "PROJ-1", "workspace_id": "w2", "phase": "review", "launch_id": "R1",
+              "outcome": "changes-requested", "reviewed_head_sha": reviewed_head, "blocking_count": 1}
+    open(os.path.join(rd, "tasks", "PROJ-1.review.json"), "w").write(json.dumps(review))
+    poll = {"live": {"w1": "done", "w2": "done"}, "known": {"w1", "w2"}, "worktrees": {}, "agents": {}}
+    return c.checkin_facts(rd, task, poll, c.state_root().parent)
+assert facts_for()["repair_auto"] is True
+assert facts_for(reviewed_head="b" * 40)["repair_auto"] is False
+assert facts_for(retired=True)["repair_auto"] is False
+assert facts_for(repairs=1)["repair_auto"] is True
+assert facts_for(repairs=2)["repair_auto"] is False
+PY
+
+check "repair_auto ship leg follows the pinned handoff, not older rows" <<PY
+$LOAD
+rd = tempfile.mkdtemp()
+pin = "a" * 40
+def put_ship(launch, verdict, head=pin, cls="full"):
+    d = rd + "/artifacts/PROJ-1/ship-" + launch
+    os.makedirs(d + "/run", exist_ok=True)
+    rp = d + "/run/report.json"
+    if cls is not None:
+        open(rp, "w").write(json.dumps({"class": cls}))
+    open(d + "/ship.json", "w").write(json.dumps(
+        {"task_id": "PROJ-1", "launch_id": launch, "verdict": verdict, "head_sha": head,
+         "report_path": rp}))
+put_ship("S1", "CHANGES"); put_ship("S2", "APPROVE"); put_ship("S3", "CHANGES", "b" * 40)
+put_ship("S4", "CHANGES", cls="small"); put_ship("S5", "CHANGES", cls="delta")
+put_ship("S6", "CHANGES", cls=None)
+def pinned(launch):
+    task = {"review_head_sha": pin, "ship_launch_id": launch,
+            "workers": [{"phase": "ship", "launch_id": x} for x in ("S1", "S2", "S3")]}
+    return c._pinned_ship_changes(c.Path(rd), "PROJ-1", task)
+assert pinned("S1") is True
+assert pinned("S4") is False and pinned("S5") is False and pinned("S6") is False
+assert pinned("S2") is False
+assert pinned("S3") is False
+assert pinned(None) is False
+PY
+
+check "write-task counter: +1 entering changes-requested, reset on merged" <<PY
+$LOAD
+def step(prior, status):
+    rec = {"status": status}
+    c.apply_auto_repairs(rec, prior)
+    return rec
+r = step({}, "review-dispatched"); assert r["auto_repairs"] == 0, r
+r = step(r | {"status": "review-dispatched"}, "changes-requested"); assert r["auto_repairs"] == 1, r
+r = step(r, "changes-requested"); assert r["auto_repairs"] == 1, r
+r = step({"status": "review-dispatched", "auto_repairs": 1}, "changes-requested"); assert r["auto_repairs"] == 2, r
+r = step(r, "reviewed"); assert r["auto_repairs"] == 2, r
+r = step(r, "merged"); assert r["auto_repairs"] == 0, r
+for bad in ("x", None, True, 1.5, -1, [1]):
+    r = step({"status": "reviewed", "auto_repairs": bad}, "in-progress")
+    assert r["auto_repairs"] == 2, (bad, r)
+    r = step({"status": "reviewed", "auto_repairs": bad}, "changes-requested")
+    assert r["auto_repairs"] == 3, (bad, r)
+PY
+
+check "repair_auto: a ship CHANGES loop through reviewed reaches the limit and asks" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+d = rd + "/artifacts/PROJ-1/ship-S1"
+os.makedirs(d + "/run")
+def put_handoff(verdict, cls="full"):
+    open(d + "/run/report.json", "w").write(json.dumps({"class": cls}))
+    open(d + "/ship.json", "w").write(json.dumps(
+        {"task_id": "PROJ-1", "launch_id": "S1", "verdict": verdict, "head_sha": head,
+         "report_path": d + "/run/report.json"}))
+put_handoff("CHANGES")
+def ship_facts(repairs):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "reviewed", "base_sha": head,
+            "worktree": repo, "review_head_sha": head, "auto_repairs": repairs,
+            "ship_launch_id": "S1", "pr_number": 7,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "ship", "workspace_id": "w3", "launch_id": "S1"}]}
+    poll = {"live": {"w1": "done", "w3": "done"}, "known": {"w1", "w3"}, "worktrees": {}, "agents": {}}
+    return task, c.checkin_facts(rd, task, poll, c.state_root().parent)
+prior, fired = {}, []
+status_path = ["reviewed", "changes-requested", "in-progress", "review-dispatched"] * 5
+for status in status_path + ["reviewed"]:
+    rec = {"status": status}
+    c.apply_auto_repairs(rec, prior)
+    prior = rec
+    if status == "reviewed":
+        fired.append(ship_facts(rec["auto_repairs"])[1]["repair_auto"])
+assert prior["auto_repairs"] == 5, prior
+assert fired[:1] == [True] and fired[-1] is False, fired
+assert ship_facts(2)[1]["repair_auto"] is False
+assert ship_facts(1)[1]["repair_auto"] is True
+t, f = ship_facts(2)
+line = c.next_line(t, f, {})
+assert line.startswith("  next: ask Ship gate at ") and "two repair rounds" in line, line
+t, f = ship_facts(1)
+assert "(auto-repair)" in c.next_line(t, f, {})
+for cls in ("small", "delta"):
+    put_handoff("CHANGES", cls)
+    for n in (1, 2):
+        t, f = ship_facts(n)
+        line = c.next_line(t, f, {})
+        assert f["repair_auto"] is False and "auto-repair" not in line \
+            and not line.startswith("  next: ask Ship gate"), (cls, n, line)
+        assert line.startswith("  next: read references/ship-step.md"), (cls, n, line)
+put_handoff("APPROVE")
+t, f = ship_facts(2)
+assert f["ship_changes"] is False
+assert c.next_line(t, f, {}).startswith("  next: read references/ship-step.md"), c.next_line(t, f, {})
+PY
+
+check "checkin_facts: a non-int auto_repairs asks instead of raising" <<PY
+$LOAD
+import subprocess
+repo = tempfile.mkdtemp()
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+head = git("rev-parse", "HEAD")
+rd = tempfile.mkdtemp()
+os.makedirs(os.path.join(rd, "tasks")); os.makedirs(os.path.join(rd, "workspaces"))
+review = {"task_id": "PROJ-1", "workspace_id": "w2", "phase": "review", "launch_id": "R1",
+          "outcome": "changes-requested", "reviewed_head_sha": head, "blocking_count": 1}
+open(os.path.join(rd, "tasks", "PROJ-1.review.json"), "w").write(json.dumps(review))
+for bad in ("x", None, True, 1.5, [1]):
+    task = {"v": 1, "task_id": "PROJ-1", "status": "review-dispatched", "base_sha": head,
+            "worktree": repo, "review_head_sha": head, "auto_repairs": bad,
+            "workers": [{"phase": "implement", "workspace_id": "w1"},
+                        {"phase": "review", "workspace_id": "w2", "launch_id": "R1"}]}
+    poll = {"live": {"w1": "done", "w2": "done"}, "known": {"w1", "w2"}, "worktrees": {}, "agents": {}}
+    assert c.checkin_facts(rd, task, poll, c.state_root().parent)["repair_auto"] is False, bad
+PY
+
 check "next: output is checkin output plus next lines" <<'PY'
 import os, re, subprocess
 exec(open(os.environ["BRIEF_FIXTURE"]).read())
@@ -16100,7 +16304,7 @@ assert task_file(fx) == before
 r = write(dict(omitted, review_head_sha="f" * 40, review_carry=task["review_carry"]))
 assert r.returncode == 0, r.stderr
 assert "review_carry" not in json.loads(task_file(fx))
-fresh = {k: v for k, v in task.items() if k != "review_carry"}
+fresh = {k: v for k, v in task.items() if k not in ("review_carry", "auto_repairs")}
 r = cli(fx, "reset-task", "--task-id", "PROJ-1", "--new-task-id", "PROJ-2", "--session", "S",
         "--fence", fx["fence"], "--json", json.dumps(dict(fresh, task_id="PROJ-2", workers=[], review_carry={})))
 assert r.returncode == 2 and "carry-review" in r.stderr, (r.returncode, r.stderr)
