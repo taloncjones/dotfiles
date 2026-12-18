@@ -22,6 +22,10 @@ LESSONS_SEATS = ("verifier",)
 SMALL_SEATS = ("codex", "verifier")
 _TIER_SEATS = {"light": LIGHT_SEATS, "full": FULL_SEATS, "delta": DELTA_SEATS,
                "lessons": LESSONS_SEATS, "small": SMALL_SEATS}
+# Work repositories never launch a Codex seat; see seat_set_for.
+CLAUDE_ONLY_SEATS = {"light": ("verifier",), "full": ("claude", "breaker", "verifier"),
+                     "delta": DELTA_SEATS, "lessons": LESSONS_SEATS, "small": ("verifier",)}
+SEAT_SETS = ("standard", "claude_only")
 _CODEX_SEATS = {"light": ("codex",), "full": ("codex", "breaker"), "delta": (),
                 "lessons": (), "small": ("codex",)}
 # A light gate may review a lessons-only diff; it is the stronger gate.
@@ -93,6 +97,65 @@ def _load_runner():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_workflow_context():
+    skills_root = str(Path(__file__).resolve().parents[2])
+    if skills_root not in sys.path:
+        sys.path.insert(0, skills_root)
+    from lib import workflow_context
+    return workflow_context
+
+
+def seat_set_for(repo: str) -> dict:
+    """Classify a repository: standard only when the account classifier says personal."""
+    def claude_only(reason: str) -> dict:
+        return {"seat_set": "claude_only", "personal_repository": False, "reason": reason}
+
+    if not Path(repo).is_dir():
+        return claude_only("path is not a directory")
+    try:
+        context = _load_workflow_context()
+        try:
+            context.repository_context(repo)
+        except subprocess.CalledProcessError:
+            return claude_only("not a git repository")
+        personal = context.account_scope(repo, "claude")["personal_repository"] is True
+    except Exception as error:  # noqa: BLE001 - any failure fails safe to claude_only
+        return claude_only(f"classifier failed: {error}")
+    if personal:
+        return {"seat_set": "standard", "personal_repository": True,
+                "reason": "repository is under the personal tree"}
+    return claude_only("repository is not under the personal tree")
+
+
+def _seat_set(report: dict, expected: dict, reasons: list[str]) -> str:
+    """The gate's seat set; absent on both sides is a legacy standard gate."""
+    named = (expected.get("seat_set", "standard"), report.get("seat_set", "standard"))
+    if not all(isinstance(v, str) and v in SEAT_SETS for v in named):
+        reasons.append("seat_set is invalid")
+        return "standard"
+    if named[0] != named[1]:
+        reasons.append("identity mismatch: seat_set")
+    return named[0]
+
+
+def _claude_only_seat_ok(seat: object, root: Path, name: str, reasons: list[str]) -> None:
+    """A claude_only seat is Claude runner JSON, never a text file or a Codex run."""
+    if not isinstance(seat, dict):
+        return
+    artifact = seat.get("artifact")
+    if seat.get("runtime") != "claude":
+        reasons.append(f"claude_only seat {name} must run on claude")
+    if not isinstance(artifact, str) or not artifact.endswith(".json"):
+        reasons.append(f"claude_only seat {name} needs a runner JSON artifact")
+        return
+    try:
+        payload = json.loads((root / artifact).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict) or payload.get("runtime") != "claude":
+        reasons.append(f"claude_only seat {name} runner runtime is not claude")
 
 
 def _nonempty(value: object) -> bool:
@@ -376,14 +439,13 @@ def _override_cause(
 
 
 def _substitutes(
-    tier: str, seats: dict, root: Path, reasons: list[str], visible: list[str],
-    report: dict, expected: dict,
+    names: tuple[str, ...], codex_routed: tuple[str, ...], seats: dict, root: Path,
+    reasons: list[str], visible: list[str], report: dict, expected: dict,
 ) -> set[str]:
     """Validate codex_substitute records for the tier's seats; return substituted names."""
-    codex_routed = set(_CODEX_SEATS[tier])
     substituted: set[str] = set()
     seen: dict[tuple[int, int], str] = {}
-    for name in _TIER_SEATS[tier]:
+    for name in names:
         seat = seats.get(name)
         if not isinstance(seat, dict):
             continue
@@ -826,7 +888,12 @@ def evaluate(report: dict, expected: dict, artifact_root: Path) -> dict:
     tier = report.get("class")
     if "class" not in expected or tier != expected.get("class"):
         reasons.append("identity mismatch: class")
-    required = _TIER_SEATS.get(tier) if isinstance(tier, str) else None
+    seat_set = _seat_set(report, expected, reasons)
+    claude_only = seat_set == "claude_only"
+    table = CLAUDE_ONLY_SEATS if claude_only else _TIER_SEATS
+    required = table.get(tier) if isinstance(tier, str) else None
+    if claude_only and "owner_override" in expected:
+        reasons.append("claude_only gate cannot carry an owner override")
     if required is None:
         reasons.append("report class is invalid")
     seats = report.get("seats")
@@ -838,8 +905,13 @@ def evaluate(report: dict, expected: dict, artifact_root: Path) -> dict:
             block = _artifact_ok(seats[name], artifact_root, name, reasons)
             if block is not None:
                 blocks[name] = block
-        substituted = _substitutes(tier, seats, artifact_root, reasons, visible, report, expected)
-        if tier in ("light", "small"):
+        codex_routed = () if claude_only else _CODEX_SEATS[tier]
+        substituted = _substitutes(
+            required, codex_routed, seats, artifact_root, reasons, visible, report, expected)
+        if claude_only:
+            for name in required:
+                _claude_only_seat_ok(seats[name], artifact_root, name, reasons)
+        if tier in ("light", "small") and not claude_only:
             runtimes = set()
             for name in required:
                 seat = seats[name]
@@ -930,12 +1002,16 @@ def audit_comment(report: dict, expected: dict, report_path: Path) -> str | None
         delta = report["delta"]
         prior_fields = f" prior_run={delta['prior_run']} prior_head={delta['prior_head']}"
         prior_lines = (f"- Prior: {delta['prior_run']} at {delta['prior_head']}",)
+    seat_set = report.get("seat_set", "standard")
+    names = (CLAUDE_ONLY_SEATS if seat_set == "claude_only" else _TIER_SEATS)[tier]
     substitute_lines = tuple(
         _substitute_line(name, seats[name]["codex_substitute"])
-        for name in _TIER_SEATS[tier]
+        for name in names
         if isinstance(seats.get(name), dict) and "codex_substitute" in seats[name]
     )
-    seat_count = len(_TIER_SEATS[tier])
+    seat_count = len(names)
+    seat_line = ", ".join(
+        f"{name} {seats[name]['runtime']}/{seats[name]['model']}" for name in names)
     lines = (
         f"<!-- co-review-audit head={report['head']} run={report['run_id']} "
         f"tier={tier}{prior_fields} -->",
@@ -944,6 +1020,8 @@ def audit_comment(report: dict, expected: dict, report_path: Path) -> str | None
         f"- Run: {report['run_id']}",
         f"- Head: {report['head']}",
         f"- Tier: {tier} ({seat_count} seat{'' if seat_count == 1 else 's'})",
+        f"- Seat set: {seat_set}",
+        f"- Seats: {seat_line}",
         *prior_lines,
         *substitute_lines,
         f"- CI: {ci_line}",
@@ -1178,6 +1256,16 @@ def schema() -> dict:
         "delta_seats": list(DELTA_SEATS),
         "lessons_seats": list(LESSONS_SEATS),
         "small_seats": list(SMALL_SEATS),
+        "claude_only_seats": {k: list(v) for k, v in CLAUDE_ONLY_SEATS.items()},
+        "seat_set": {
+            "values": list(SEAT_SETS),
+            "expected_field": "seat_set; absent means standard",
+            "report_field": "seat_set, equal to expected.seat_set; absent means standard",
+            "claude_only": (
+                "work repository: seats from claude_only_seats, every seat Claude runner "
+                "JSON, no codex_substitute, no owner_override"
+            ),
+        },
         "small": {
             "expected_fields": {
                 "max_files": "positive int cap, at most 5 (default 3)",
@@ -1369,6 +1457,8 @@ def main(argv: list[str] | None = None) -> int:
     evaluate_parser.add_argument("--report", required=True)
     evaluate_parser.add_argument("--expected", required=True)
     sub.add_parser("schema")
+    seat_set_parser = sub.add_parser("seat-set")
+    seat_set_parser.add_argument("--repo", required=True)
     policy_parser = sub.add_parser("policy")
     policy_parser.add_argument("--section", required=True)
     classify_parser = sub.add_parser("classify")
@@ -1451,6 +1541,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "schema":
         print(json.dumps(schema(), sort_keys=True))
+        return 0
+    if args.command == "seat-set":
+        print(json.dumps(seat_set_for(args.repo), sort_keys=True))
         return 0
     if args.command == "lessons-check":
         try:

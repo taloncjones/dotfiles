@@ -41,6 +41,8 @@ assert "co-review requires four named independent seats" \
     sh -c 'rg -q "Run four" codex/skills/co-review/SKILL.md && rg -q "fresh, independent read-only 1200-second seats" codex/skills/co-review/SKILL.md && rg -q "claude.*,.*codex.*,.*breaker.*,.*verifier" codex/skills/co-review/SKILL.md'
 assert "co-review names the light tier seats" \
     sh -c 'rg -q "light tier runs \`codex\` and \`verifier\`" codex/skills/co-review/SKILL.md'
+assert "co-review refuses a claude_only seat set before any seat or probe" \
+    sh -c 'rg -q "A claude_only seat set stops this Codex adapter INCOMPLETE before any seat or probe." codex/skills/co-review/SKILL.md'
 assert "co-review pins the frozen diff and class" \
     sh -c 'rg -q -- "--no-renames" codex/skills/co-review/SKILL.md && rg -q "classify --diff" codex/skills/co-review/SKILL.md'
 assert "co-review freezes evaluates and cleans up through shared helpers" \

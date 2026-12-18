@@ -237,6 +237,16 @@ evidence, not an empty success.
 
 ### Required independent seats
 
+Seat set. A repository the account classifier calls personal uses the
+`standard` seat set below. Any other repository (a work repository, an
+ambiguous owner, a non-git path) is `claude_only`: no Codex seat, probe or
+quota call runs, because Codex is on the personal account. `claude_only`
+seats, all Claude runner JSON: full = `claude`, `breaker` (Claude
+`development_reviewer` route, adversarial framing), `verifier`; light and
+small = `verifier`; delta = `claude`, `verifier`; lessons = `verifier`. The
+expected identity and report both carry `seat_set`; absent means `standard`.
+A `claude_only` report carries no `codex_substitute` and no owner override.
+
 The seat set follows the change class (`scripts/change_class.py`; `co-review
 --full` forces full). The full tier runs four seats: `claude`, `codex`,
 `breaker`, `verifier`. The light tier runs `codex` and `verifier`, one Codex

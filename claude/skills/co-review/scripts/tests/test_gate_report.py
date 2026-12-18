@@ -1414,5 +1414,155 @@ class GateReportTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
 
+class ClaudeOnlySeatSetTests(unittest.TestCase):
+    """The work-repository seat set: three Claude seats, no Codex anywhere."""
+
+    THREE = ("claude", "breaker", "verifier")
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_tier_gate as fx
+        self.fx = fx
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def runner_json(self, run, report, name, runtime="claude"):
+        seat = report["seats"][name]
+        text = (run / seat["artifact"]).read_text(encoding="utf-8")
+        body = json.dumps({"runtime": runtime, "status": "success", "result": text, "errors": []})
+        (run / f"{name}.runtime.json").write_text(body, encoding="utf-8")
+        seat.update({"artifact": f"{name}.runtime.json",
+                     "sha256": hashlib.sha256(body.encode()).hexdigest(), "runtime": "claude"})
+
+    def build(self, label, seats=THREE, seat_set="claude_only", report_set=True):
+        run = self.root / label
+        report, expected = self.fx.write_run(run, f"r-{label}", SHA_A, "full", seats)
+        for name in seats:
+            self.runner_json(run, report, name)
+        if seat_set is not None:
+            expected["seat_set"] = seat_set
+            if report_set:
+                report["seat_set"] = seat_set
+        return run, report, expected
+
+    def test_claude_only_full_with_three_claude_seats_approves(self):
+        run, report, expected = self.build("ok")
+        self.assertEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE")
+
+    def test_report_without_seat_set_does_not_match_a_claude_only_identity(self):
+        run, report, expected = self.build("nokey", report_set=False)
+        result = gate.evaluate(report, expected, run)
+        self.assertIn("identity mismatch: seat_set", result["reasons"])
+
+    def test_runner_json_runtime_codex_is_refused(self):
+        run, report, expected = self.build("codexjson")
+        self.runner_json(run, report, "breaker", runtime="codex")
+        self.assertNotEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE")
+
+    def test_codex_seat_under_claude_only_is_refused(self):
+        run, report, expected = self.build("codexseat", seats=("claude", "codex", "breaker", "verifier"))
+        self.assertNotEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE")
+
+    def test_codex_substitute_under_claude_only_is_refused(self):
+        run, report, expected = self.build("subst")
+        report["seats"]["breaker"]["codex_substitute"] = {
+            "reason": "quota", "artifact": "x.json", "sha256": "0" * 64}
+        self.assertNotEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE")
+
+    def test_owner_override_under_claude_only_is_refused(self):
+        run, report, expected = self.build("override")
+        expected["owner_override"] = {"decision": "0" * 12, "seats": {}}
+        self.assertNotEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE")
+
+    def test_unknown_seat_set_is_incomplete(self):
+        run, report, expected = self.build("bogus", seat_set="bogus")
+        result = gate.evaluate(report, expected, run)
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn("seat_set is invalid", result["reasons"])
+
+    def test_audit_names_the_seat_set_and_each_seat_runtime(self):
+        run, report, expected = self.build("audit")
+        (run / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        lines = gate.audit_comment(report, expected, run / "report.json").splitlines()
+        self.assertIn("- Tier: full (3 seats)", lines)
+        self.assertIn("- Seat set: claude_only", lines)
+        self.assertIn("- Seats: claude claude/unknown, breaker claude/unknown, verifier claude/unknown", lines)
+        run = self.root / "std"
+        report, expected = self.fx.write_run(run, "r-std", SHA_A, "full", gate.FULL_SEATS, runtime="known")
+        report["seat_set"] = expected["seat_set"] = "standard"
+        (run / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        std = gate.audit_comment(report, expected, run / "report.json").splitlines()
+        self.assertIn("- Tier: full (4 seats)", std)
+        self.assertIn("- Seat set: standard", std)
+
+    def test_standard_and_legacy_four_seat_reports_still_approve(self):
+        for label, seat_set in (("legacy", None), ("standard", "standard")):
+            run = self.root / label
+            report, expected = self.fx.write_run(
+                run, f"r-{label}", SHA_A, "full", gate.FULL_SEATS, runtime="known")
+            if seat_set:
+                report["seat_set"] = expected["seat_set"] = seat_set
+            self.assertEqual(gate.evaluate(report, expected, run)["verdict"], "APPROVE", label)
+
+    def test_schema_lists_the_claude_only_table_and_keeps_standard_seats(self):
+        shape = gate.schema()
+        self.assertEqual(shape["claude_only_seats"], {
+            "full": ["claude", "breaker", "verifier"], "light": ["verifier"], "small": ["verifier"],
+            "delta": ["claude", "verifier"], "lessons": ["verifier"]})
+        self.assertEqual(shape["full_seats"], ["claude", "codex", "breaker", "verifier"])
+
+    def test_seat_set_cli_classifies_work_personal_worktree_and_non_git_paths(self):
+        home = self.root / "home"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CLAUDE_PERSONAL_ONLY", "CLAUDE_CONFIG_DIR", "CLAUDE_WORK_TREE",
+                            "CLAUDE_WORK_CONFIG_DIR", "WORKFLOW_PERSONAL_ACCOUNT")}
+        env.update({"HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+        for rel in ("Git/work/w", "Git/personal/p", "elsewhere"):
+            (home / rel).mkdir(parents=True)
+        for rel in ("Git/work/w", "Git/personal/p"):
+            for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"]):
+                subprocess.run(["git", "-C", str(home / rel), *args], check=True, env=env)
+        subprocess.run(["git", "-C", str(home / "Git/personal/p"), "worktree", "add", "-q",
+                        str(home / "elsewhere/pw")], check=True, env=env)
+        subprocess.run(["git", "-C", str(home / "Git/work/w"), "worktree", "add", "-q",
+                        str(home / "elsewhere/ww")], check=True, env=env)
+        (home / "nogit").mkdir()
+        for rel, want in (("Git/work/w", "claude_only"), ("Git/personal/p", "standard"),
+                          ("elsewhere/pw", "standard"), ("elsewhere/ww", "claude_only"),
+                          ("nogit", "claude_only"), ("missing", "claude_only")):
+            result = subprocess.run([sys.executable, str(SPEC), "seat-set", "--repo", str(home / rel)],
+                                    capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["seat_set"], want, rel)
+
+    def test_seat_set_fails_safe_when_the_classifier_raises(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+
+        class Broken:
+            @staticmethod
+            def repository_context(path):
+                return {}
+
+            @staticmethod
+            def account_scope(path, runtime):
+                raise ValueError("ambiguous owner")
+
+        original = gate._load_workflow_context
+        gate._load_workflow_context = lambda: Broken
+        try:
+            result = gate.seat_set_for(str(repo))
+        finally:
+            gate._load_workflow_context = original
+        self.assertEqual(result["seat_set"], "claude_only")
+        self.assertIn("ambiguous owner", result["reason"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
