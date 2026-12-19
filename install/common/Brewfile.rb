@@ -77,9 +77,6 @@ brew "onefetch"
 # prettier for formatting markdown, json, yaml, etc
 brew "prettier"
 
-# gemini CLI for Google Gemini
-brew "gemini-cli"
-
 # bun JavaScript runtime, used by Claude Code MCP servers
 brew "oven-sh/bun/bun"
 
