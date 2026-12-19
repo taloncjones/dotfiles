@@ -17484,5 +17484,312 @@ assert "owner-feedback" in sec4 and "references/iterate-mode.md" in sec4
 assert "owner-feedback" in open("claude/skills/herdr-orchestration/references/event-schema.md").read()
 PY
 
+# The stopped-process probe: one script, mode picked by the check. The test
+# Python process stands in for the worker runtime; a SIGSTOP'd grandchild is
+# the stopped background process.
+STOPPED_PROBE=$(cat <<'STOPPED_END'
+import json, os, shutil, signal, subprocess, sys, tempfile, time
+
+MODE = sys.argv[1]
+CORE = os.path.abspath("claude/hooks/herdr_orch_core.py")
+HOOKS = os.path.dirname(CORE)
+NEXT = "  next: read references/checkin-actions.md (stopped-process)"
+# Runs the core in a child python so a module constant or helper can be patched
+# before main(); SCANS counts process-table reads.
+RUNNER = """import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import herdr_orch_core as c, herdr_dispatch as d
+bar, patch = sys.argv[2], sys.argv[3]
+if bar != "default":
+    c.STOPPED_PROCESS_SECS = int(bar)
+real, n = d._process_table, [0]
+def table():
+    n[0] += 1
+    if patch == "OSError":
+        raise OSError("probe: ps failed")
+    if patch == "CalledProcessError":
+        raise subprocess.CalledProcessError(1, ["ps"])
+    if patch == "TimeoutExpired":
+        raise subprocess.TimeoutExpired(["ps"], 10)
+    if patch == "ValueError":
+        raise ValueError("probe: unparseable ps line")
+    return real()
+d._process_table = table
+rc = c.main(sys.argv[4:])
+sys.stderr.write("SCANS=%d\\n" % n[0])
+sys.exit(rc)
+"""
+t = os.path.realpath(tempfile.mkdtemp(prefix="stopped-probe."))
+kids = []
+ok = False
+
+
+def wait_state(pid, first):
+    for _ in range(50):
+        st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if st[:1] == first:
+            return
+        time.sleep(0.1)
+    raise AssertionError("pid %d never reached state %s" % (pid, first))
+
+
+try:
+    home = os.path.join(t, "home")
+    repo = os.path.join(home, "Git", "personal", "project")
+    env = {**os.environ, "HOME": home, "HERDR_COORDINATION_ROOT": os.path.join(t, "coord"),
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    for k in ("CLAUDE_CONFIG_DIR", "HERDR_PERSONAL", "CLAUDE_PERSONAL_ONLY", "WORKFLOW_PERSONAL_ACCOUNT",
+              "HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID", "BASH_ENV"):
+        env.pop(k, None)
+
+    def git(*a):
+        return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True,
+                              env=env).stdout.strip()
+    os.makedirs(repo)
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "a")
+    git("remote", "add", "origin", "https://github.com/acme/widget.git")
+    head = git("rev-parse", "HEAD")
+    slug = subprocess.run([sys.executable, "-c",
+                           "import sys; sys.path.insert(0, sys.argv[1]); import herdr_orch_core as c; "
+                           "print(c._context_slug(c.repository_context(sys.argv[2])))", HOOKS, repo],
+                          capture_output=True, text=True, env=env, check=True).stdout.strip()
+    fence = subprocess.run([sys.executable, CORE, "claim-owner", "--repo-slug", slug, "--repo-path", repo,
+                            "--session", "S", "--host", "h", "--pid", str(os.getpid())],
+                           capture_output=True, text=True, env=env, check=True).stdout.strip()
+    tasks = os.path.join(home, ".claude", "herdr-orch", slug, "tasks")
+    os.makedirs(tasks, exist_ok=True)
+    # This probe process stands in for the worker's runtime; its children are
+    # the runtime's background processes.
+    marker = "PROBE-SECRET-MARKER"
+    outer = subprocess.Popen(["sh", "-c", "sh -c 'sleep 300; : %s'; :" % marker], stdin=subprocess.DEVNULL)
+    running = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL)
+    kids += [outer, running]
+    inner = None
+    for _ in range(50):
+        found = subprocess.run(["pgrep", "-P", str(outer.pid)], capture_output=True, text=True).stdout.split()
+        if found:
+            inner = int(found[0])
+            break
+        time.sleep(0.1)
+    assert inner is not None, "no grandchild"
+    class Pid:
+        def __init__(self, pid): self.pid = pid
+        def wait(self, timeout=None): pass
+    kids.append(Pid(inner))
+    stopped = Pid(inner)
+    os.kill(inner, signal.SIGSTOP)
+    wait_state(inner, "T")
+    sys.path.insert(0, HOOKS)
+    import herdr_dispatch
+    me = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+    started = herdr_dispatch._process_started_ns(os.getpid(), me)
+    assert started is not None, "runtime identity unavailable"
+
+    def row(**over):
+        r = {"phase": "implement", "workspace_id": "w1", "runtime": "claude", "agent": "impl-x",
+             "launch_id": "L1", "pane_id": "w1:p2", "status": "launched", "started_ns": time.time_ns(),
+             "runtime_pid": os.getpid(), "runtime_started_ns": started}
+        r.update(over)
+        return {k: v for k, v in r.items() if v is not None}
+
+    def write_tasks(*rows_per_task):
+        for name in os.listdir(tasks):
+            os.remove(os.path.join(tasks, name))
+        for i, rows in enumerate(rows_per_task, 1):
+            task = {"v": 1, "task_id": "td-stop-%d" % i, "status": "in-progress", "base_sha": head,
+                    "worktree": repo, "workers": rows}
+            json.dump(task, open(os.path.join(tasks, "td-stop-%d.json" % i), "w"))
+
+    a, w = os.path.join(t, "a.json"), os.path.join(t, "w.json")
+    json.dump({"result": {"agents": [{"workspace_id": "w1", "name": "impl-x", "pane_id": "w1:p2",
+                                      "agent_status": "working"}]}}, open(a, "w"))
+    json.dump({"result": {"workspaces": [{"workspace_id": "w1"}]}}, open(w, "w"))
+
+    def run(verb, bar="0", patch="none"):
+        extra = ["--repo-path", repo, "--runtime", "claude"] if verb == "next" else []
+        p = subprocess.run([sys.executable, "-c", RUNNER, HOOKS, bar, patch, verb, "--repo-slug", slug,
+                            *extra, "--session", "S", "--fence", fence,
+                            "--agents-json", a, "--workspaces-json", w],
+                           capture_output=True, text=True, env=env, timeout=120)
+        print("--- %s bar=%s patch=%s rc=%d\n%s%s" % (verb, bar, patch, p.returncode, p.stdout, p.stderr))
+        assert p.returncode == 0, p.returncode
+        scans = [l for l in p.stderr.splitlines() if l.startswith("SCANS=")]
+        return p.stdout.splitlines(), int(scans[-1].split("=")[1])
+
+    def reported(lines):
+        return [l for l in lines if l.startswith("stopped-process ")]
+
+    if MODE == "reported":
+        write_tasks([row()])
+        lines, _ = run("next")
+        start = int(herdr_dispatch._process_table()[stopped.pid][2])
+        want = "stopped-process td-stop-1 pane=w1:p2 pid=%d started=%d age=0m cmd=sh" % (stopped.pid, start)
+        assert want in lines, "missing: " + want
+        assert lines[lines.index(want) + 1] == NEXT, "no next line under the stopped-process line"
+        assert lines.index(want) > lines.index(next(l for l in lines if l.startswith("td-stop-1 "))), \
+            "stopped-process line precedes its task line"
+        assert reported(lines) == [want], "unexpected stopped-process lines (outer shell or running child?)"
+        assert marker not in "\n".join(lines), "full command line printed"
+        assert lines[-1] == "changed: yes", lines[-1]
+    elif MODE == "quiet":
+        # Fresh stop under the default 5-minute bar.
+        write_tasks([row()])
+        lines, _ = run("checkin", bar="default")
+        assert not reported(lines) and lines[-1] == "changed: no", "young stop reported"
+        # Recorded start differs from the live process: an unproven runtime (pid reuse).
+        write_tasks([row(runtime_started_ns=started - 60 * 10**9)])
+        lines, _ = run("checkin")
+        assert not reported(lines) and lines[-1] == "changed: no", "unproven runtime scanned"
+        # Runtime gone.
+        gone = subprocess.Popen(["true"]); gone.wait()
+        write_tasks([row(runtime_pid=gone.pid)])
+        lines, _ = run("checkin")
+        assert not reported(lines) and lines[-1] == "changed: no", "dead runtime scanned"
+        # Running child only.
+        os.kill(stopped.pid, signal.SIGCONT)
+        wait_state(stopped.pid, "S")
+        write_tasks([row()])
+        lines, _ = run("checkin")
+        assert not reported(lines) and lines[-1] == "changed: no", "running process reported"
+    elif MODE == "once":
+        write_tasks([row()], [row(workspace_id="w2", pane_id="w2:p1", launch_id="L2")])
+        lines, scans = run("checkin")
+        assert scans == 1, "process table read %d times" % scans
+        assert len(reported(lines)) == 2, "both tasks report the stopped process"
+        write_tasks([row(runtime_pid=None, runtime_started_ns=None)])
+        lines, scans = run("checkin")
+        assert scans == 0, "process table read without a runtime row"
+    elif MODE == "failed":
+        write_tasks([row()], [row(workspace_id="w2", pane_id="w2:p1", launch_id="L2")])
+        for kind in ("OSError", "CalledProcessError", "TimeoutExpired", "ValueError"):
+            lines, scans = run("next", patch=kind)
+            assert scans == 1, (kind, scans)
+            assert lines.count("process-scan: failed") == 1, kind + ": no single process-scan: failed line"
+            i = lines.index("process-scan: failed")
+            assert lines[i + 1] == NEXT, kind + ": no next line under the failure"
+            assert [l.split()[0] for l in lines[:i] if l.startswith("td-stop-")] == ["td-stop-1", "td-stop-2"], \
+                kind + ": task lines missing or after the failure line"
+            assert not reported(lines) and lines[-1] == "changed: yes", (kind, lines[-1])
+    else:
+        raise SystemExit("unknown mode " + MODE)
+    ok = True
+    print("ok", MODE)
+finally:
+    for k in reversed(kids):
+        # A stopped shell's own child (sleep) would hold the suite's output pipe open.
+        subprocess.run(["pkill", "-KILL", "-P", str(k.pid)], capture_output=True)
+        for sig in (signal.SIGCONT, signal.SIGKILL):
+            try:
+                os.kill(k.pid, sig)
+            except OSError:
+                pass
+        try:
+            k.wait(timeout=5)
+        except Exception:
+            pass
+    shutil.rmtree(t, ignore_errors=True)
+sys.exit(0 if ok else 1)
+STOPPED_END
+)
+export STOPPED_PROBE
+
+check "checkin: a background process stopped past the bar reports stopped-process" <<'PY'
+import os, sys
+sys.argv = ["probe", "reported"]
+exec(os.environ["STOPPED_PROBE"])
+PY
+
+check "checkin: a young, running or unproven stopped process is not reported" <<'PY'
+import os, sys
+sys.argv = ["probe", "quiet"]
+exec(os.environ["STOPPED_PROBE"])
+PY
+
+check "checkin: one process scan per check-in, none without a runtime row" <<'PY'
+import os, sys
+sys.argv = ["probe", "once"]
+exec(os.environ["STOPPED_PROBE"])
+PY
+
+check "checkin: a failed process scan reports process-scan: failed" <<'PY'
+import os, sys
+sys.argv = ["probe", "failed"]
+exec(os.environ["STOPPED_PROBE"])
+PY
+
+check "checkin: stopped_processes walks only proven runtimes and applies the bar" <<'PY'
+import os, sys
+
+sys.path.insert(0, os.path.abspath("claude/hooks"))
+import herdr_orch_core as c
+import herdr_dispatch as d
+
+NOW = 100_000
+assert c.STOPPED_PROCESS_SECS == 300, c.STOPPED_PROCESS_SECS
+assert d.START_SLOP_NS == 3 * 10**9, d.START_SLOP_NS
+
+
+def proc(ppid, stat, start, command):
+    return (ppid, stat, float(start), command)
+
+
+# {pid: (ppid, stat, start epoch, command)} as herdr_dispatch._process_table returns it.
+table = {
+    1: proc(0, "Ss", 0, "/sbin/launchd"),
+    # Runtime 100, proven; it is itself stopped (excluded: strict descendants only).
+    100: proc(1, "T", 1000, "claude --model opus"),
+    101: proc(100, "Ss", 2000, "/bin/zsh -c x"),
+    102: proc(101, "T", NOW - 300, "/opt/homebrew/bin/gh pr view 7"),      # nested, at the bar
+    103: proc(101, "TN", NOW - 299, "sleep 300"),                          # one second short
+    104: proc(100, "T+", NOW - 400, "we$ird --arg"),                       # unsafe name
+    105: proc(100, "Z", NOW - 900, "<defunct>"),                           # zombie, never T
+    106: proc(104, "S", NOW - 900, "cat"),                                 # running
+    107: proc(106, "T", NOW - 600, "python3 /x/gate_report.py ci-capture"),  # under a running parent
+    99: proc(1, "T", NOW - 900, "unrelated"),                              # not under any runtime
+    # Runtime 200 is a zombie; its stopped child is not scanned.
+    200: proc(1, "Z", 1000, "claude"),
+    201: proc(200, "T", NOW - 900, "sleep"),
+    # Runtime 300 started 10 s off the record (pid reuse); not scanned.
+    300: proc(1, "S", 1010, "claude"),
+    301: proc(300, "T", NOW - 900, "sleep"),
+    # Runtime 400 proven, unsafe pane id.
+    400: proc(1, "S", 1002, "codex"),
+    401: proc(400, "T", NOW - 1000, "/usr/bin/uv run x"),
+}
+
+
+def row(pid, pane, started=1000):
+    return {"phase": "review", "runtime_pid": pid, "runtime_started_ns": started * 10**9, "pane_id": pane}
+
+
+task = {"task_id": "td-rules", "workers": [
+    row(100, "w1:p2"),
+    row(100, "w1:p3"),              # same runtime, second row: walked once
+    row(200, "w1:p4"),
+    row(300, "w1:p5"),
+    row(400, "w1 p6;rm", started=1000),  # 2 s inside the slop
+    row(500, "w1:p7"),              # runtime gone
+    {"runtime_pid": 100, "runtime_started_ns": None, "pane_id": "w1:p8"},
+    {"runtime_pid": True, "runtime_started_ns": 1000 * 10**9, "pane_id": "w1:p9"},
+    {"runtime_pid": 100, "runtime_started_ns": 1000 * 10**9, "pane_id": ""},
+    "not-a-row",
+]}
+got = c.stopped_processes(task, table, NOW)
+want = [
+    ("w1:p2", 102, NOW - 300, 300, "gh"),
+    ("w1:p2", 104, NOW - 400, 400, "unknown"),
+    ("w1:p2", 107, NOW - 600, 600, "python3"),
+    ("unknown", 401, NOW - 1000, 1000, "uv"),
+]
+assert got == want, got
+assert c.stopped_processes({"task_id": "x", "workers": []}, table, NOW) == []
+assert c.stopped_processes({"task_id": "x"}, table, NOW) == []
+print("ok stopped_processes rules")
+PY
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

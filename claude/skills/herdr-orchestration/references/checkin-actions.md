@@ -1,6 +1,6 @@
 # Check-in actions (moved from SKILL.md section 4)
 
-Moved from SKILL.md section 4: the per-action procedure for `relaunch-dead-worker`, `settle`, `stale-review-reset` and `carry-review`. Read the block a `next:` line names.
+Moved from SKILL.md section 4: the per-action procedure for `relaunch-dead-worker`, `settle`, `stale-review-reset`, `carry-review` and `stopped-process`. Read the block a `next:` line names.
 
 ## relaunch-dead-worker
 
@@ -89,3 +89,30 @@ command, exit codes and artifacts are in
 `references/ship-carry-forward.md` (Task review carry). A ship gate CHANGES
 verdict at the pin blocks the carry: `carry-review` exits 4 and the check-in
 reports `stale-review-reset` instead.
+
+## stopped-process
+
+`stopped-process <task> pane=<pane> pid=<pid> started=<epoch> age=<n>m cmd=<name>`
+means a process under the worker's runtime has been in state `T` (stopped).
+`age` is the process age, an upper bound on the stop time: `ps` has no stop
+time. No worker resumes a stopped child by itself.
+
+1. Run `herdr pane read` on the pane to see whether the worker waits on the
+   process. If it no longer waits, leave it; `settle` stops a closed pane's
+   leftovers.
+2. Before every signal, in order: (a) run a fresh check-in; it must print a
+   `stopped-process` line with the same task, `pid` and `started` value (the
+   pair names one process incarnation; a reused pid shows another `started`);
+   (b) run `refresh-owner`; it must succeed (`owner: stale-fence` means a
+   takeover: do not signal); (c) send the signal as the next command. Never
+   signal a pid no fresh line names.
+3. Resume: after step 2, `kill -CONT <pid>`. This is the only signal the
+   director sends on its own. It is idempotent: repeat it after the next
+   fresh check-in if unsure it ran.
+4. Stop: when the pid shows again at a later check-in, or the pane shows the
+   worker cannot proceed, ask the owner whether to stop the process, naming
+   the task, `pid`, `started` and `cmd`. The go covers that incarnation only.
+   After the go, run step 2 for that task, `pid` and `started`, then
+   `kill -KILL <pid>`. Any mismatch voids the go; ask again for a new one.
+5. `process-scan: failed` means `ps` failed and nothing was scanned. Re-run
+   the check-in once; report to the owner if it repeats.
