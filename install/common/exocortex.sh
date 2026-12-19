@@ -5,7 +5,7 @@
 #                                        link it into the store, import it
 #   exocortex.sh resolve --cwd DIR       print the clone path when DIR and the
 #                                        environment are personal; exit 3 if not
-#   exocortex.sh seed --decisions-from FILE [--date YYYY-MM-DD]   first commit
+#   exocortex.sh seed [--decisions-from FILE] [--date YYYY-MM-DD]   first commit
 #
 # Personal scope only. Nothing under claude/, codex/, zsh/, bin/ or git/ may
 # name this store: work sessions load those files. See install-layout.md.
@@ -134,11 +134,10 @@ audit_links() {
 }
 
 import_summary() {
-  # import_summary <import stdout> -> "N copied, N replaced, N kept, N
-  # closed", one clause per nonzero count, "no changes" if all zero. Lets a
-  # human see which local edits were kept vs. superseded (CX-3).
+  # import_summary <import stdout> -> "N copied, N closed, N conflict", one
+  # clause per nonzero count, "no changes" if all zero.
   local out="$1" verb n parts=""
-  for verb in copied replaced kept closed; do
+  for verb in copied closed conflict; do
     n=$(printf '%s\n' "$out" | grep -c "^$verb ")
     [ "$n" -eq 0 ] || parts="${parts:+$parts, }$n $verb"
   done
@@ -160,6 +159,9 @@ import_backups() {
     rc=0; out=$(cd "$DOTFILEDIR" && bash "$TODOS_SH" import "$d/todos") || rc=$?
     if [ "$rc" -eq 0 ]; then
       python3 "$HELPER_PY" rename "$d" "$d.imported" && say "imported $d ($(import_summary "$out"))"
+      if printf '%s\n' "$out" | grep -q '^conflict '; then
+        warn "import kept differing versions as conflict copies; review $EXO_DIR/$STORE_SUBDIR/conflicts/"
+      fi
     else
       warn "import of $d failed (exit $rc); kept for the next run"
     fi
@@ -208,7 +210,7 @@ cmd_seed() {
       *) die "unknown seed argument: $1" ;;
     esac
   done
-  [ -n "$from" ] && [ -f "$from" ] || die "seed needs --decisions-from <existing file>"
+  [ -z "$from" ] || [ -f "$from" ] || die "--decisions-from needs an existing file"
   date="${date:-$(date -u +%Y-%m-%d)}"
   case "$date" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) die "invalid --date: $date" ;; esac
   [ -d "$EXO_DIR/.git" ] || die "no clone at $EXO_DIR; run install first"
@@ -223,7 +225,9 @@ cmd_seed() {
     die "store already has commits; seed runs only on an empty store"
   fi
   [ -z "$refs" ] || die "remote already has commits; run install instead"
-  python3 "$HELPER_PY" decisions "$from" "$EXO_DIR/decisions" "$date" || die "no ADR sections in $from"
+  if [ -n "$from" ]; then
+    python3 "$HELPER_PY" decisions "$from" "$EXO_DIR/decisions" "$date" || die "no ADR sections in $from"
+  fi
   mkdir -p "$EXO_DIR/$STORE_SUBDIR/pending" "$EXO_DIR/$STORE_SUBDIR/completed"
   : >"$EXO_DIR/$STORE_SUBDIR/pending/.gitkeep"; : >"$EXO_DIR/$STORE_SUBDIR/completed/.gitkeep"
   printf 'TODO.md\n*.tmp.*\n*.swp\n*~\n.DS_Store\n' >"$EXO_DIR/.gitignore"
@@ -266,5 +270,5 @@ case "${1:-}" in
   install) shift; cmd_install "$@" ;;
   resolve) shift; cmd_resolve "$@" ;;
   seed) shift; cmd_seed "$@" ;;
-  *) die "usage: exocortex.sh {install|resolve --cwd DIR|seed --decisions-from FILE [--date YYYY-MM-DD]}" ;;
+  *) die "usage: exocortex.sh {install|resolve --cwd DIR|seed [--decisions-from FILE] [--date YYYY-MM-DD]}" ;;
 esac

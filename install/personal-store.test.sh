@@ -150,14 +150,13 @@ printf -- '---\ncreated: 2026-01-02\ntitle: Late item\n---\n' >"$STATE/20260101T
 out=$(hx "$H" "$R" "$DF" bash "$EXO" install 2>&1)
 if [ -f "$CLONE/repos/dotfiles/.todos/pending/2026-01-02-late-item.md" ] && [ -d "$STATE/20260101T000000Z-99999999.imported" ]; then
     pass "install: an interrupted import resumes"; else fail "install: an interrupted import resumes"; fi
-# CX-3: the import summary line must say which local edits were kept vs.
-# superseded, not vanish into /dev/null.
+# CX-3: the import summary line must say what was copied or kept as a conflict.
 case "$out" in *"imported"*"1 copied"*) pass "install: import surfaces a copied-file summary" ;; *) fail "install: import surfaces a copied-file summary ($out)" ;; esac
 mkdir -p "$STATE/20260101T000000Z-77777777/todos/pending"
 printf -- '---\ncreated: 2026-01-02\ntitle: Late item\n---\nstale edit\n' >"$STATE/20260101T000000Z-77777777/todos/pending/2026-01-02-late-item.md"
 touch -t 202001010000 "$STATE/20260101T000000Z-77777777/todos/pending/2026-01-02-late-item.md"
 out=$(hx "$H" "$R" "$DF" bash "$EXO" install 2>&1)
-case "$out" in *"imported"*"1 kept"*) pass "install: import surfaces a kept (superseded-backup) summary" ;; *) fail "install: import surfaces a kept (superseded-backup) summary ($out)" ;; esac
+case "$out" in *"imported"*"1 conflict"*"WARNING"*"/repos/dotfiles/.todos/conflicts/"*) pass "install: second machine reports a conflict" ;; *) fail "install: second machine reports a conflict ($out)" ;; esac
 mkdir -p "$H/.claude-work/projects/x"; ln -s "$CLONE/repos" "$H/.claude-work/projects/x/memory"
 out=$(hx "$H" "$R" "$DF" bash "$EXO" install 2>&1)
 case "$out" in *"WARNING: $H/.claude-work/projects/x/memory links into"*) pass "install: audit warns about a link into the store" ;; *) fail "install: audit warns about a link into the store ($out)" ;; esac
@@ -204,6 +203,16 @@ if [ "$rc" = 0 ] && [ "$first" = "$(printf '# ADR-0001: First decision\n\nStatus
     && [ "$(g -C "$CLONE" rev-list --count HEAD)" = 1 ] \
     && [ "$(g -C "$R" rev-parse main)" = "$(g -C "$CLONE" rev-parse HEAD)" ]; then
     pass "seed: writes two ADR records and pushes one commit"; else fail "seed: writes two ADR records and pushes one commit ($out)"; fi
+
+H=$(new_home nodec); DF=$(dotfiles_fixture "$H"); R="$TMP/nodec.git"; g init -q --bare "$R"
+CLONE="$H/Git/personal/exocortex"
+hx "$H" "$R" "$DF" bash "$EXO" install >/dev/null 2>&1
+out=$(hx "$H" "$R" "$DF" bash "$EXO" seed --date 2026-09-24 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ "$(g -C "$CLONE" rev-list --count HEAD)" = 1 ] \
+    && [ "$(g -C "$R" rev-parse main)" = "$(g -C "$CLONE" rev-parse HEAD)" ] \
+    && g -C "$CLONE" show HEAD:.gitignore | grep -q '^TODO.md$' \
+    && [ -z "$(g -C "$CLONE" ls-tree -r --name-only HEAD | grep '^decisions/')" ]; then
+    pass "seed: works without decisions"; else fail "seed: works without decisions ($rc|$out)"; fi
 
 H=$(new_home seeded); DF=$(dotfiles_fixture "$H"); R="$TMP/seeded.git"; g init -q --bare "$R"
 hx "$H" "$R" "$DF" bash "$EXO" install >/dev/null 2>&1
