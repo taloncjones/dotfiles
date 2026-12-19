@@ -4577,6 +4577,59 @@ POLL_RULES = frozenset({"unknown", "abandoned-candidate", "blocked", "unblocked"
 # fresh launch, reprompt or subagent wait quiet.
 STALL_GRACE_SECS = 600
 
+# Stopped-child bar. ps has no stop time, so process age stands in for it.
+STOPPED_PROCESS_SECS = 300
+
+
+def _runtime_rows(task):
+    """The task's workers[] rows that record a runtime process and a pane."""
+    rows = []
+    for w in task.get("workers") or []:
+        if not isinstance(w, dict):
+            continue
+        pid, started, pane = w.get("runtime_pid"), w.get("runtime_started_ns"), w.get("pane_id")
+        if (type(pid) is int and pid > 1 and type(started) is int
+                and isinstance(pane, str) and pane):
+            rows.append(w)
+    return rows
+
+
+def stopped_processes(task, table, now):
+    """[(pane, pid, started_epoch, age_secs, name)] sorted by pid: strict
+    descendants in state T, at least STOPPED_PROCESS_SECS old, of each
+    proven runtime process of the task. table is herdr_dispatch._process_table()."""
+    import herdr_dispatch  # lazy: herdr_dispatch imports this module
+
+    children = {}
+    for pid, entry in table.items():
+        children.setdefault(entry[0], []).append(pid)
+    hits, walked = [], set()
+    for row in _runtime_rows(task):
+        root = row["runtime_pid"]
+        entry = table.get(root)
+        if root in walked or entry is None or entry[1].startswith("Z"):
+            continue
+        if abs(entry[2] * 10**9 - row["runtime_started_ns"]) > herdr_dispatch.START_SLOP_NS:
+            continue
+        walked.add(root)
+        pane = row["pane_id"] if SHELL_SAFE_RE.match(row["pane_id"]) else "unknown"
+        stack, seen = list(children.get(root, [])), {root}
+        while stack:
+            pid = stack.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            stack.extend(children.get(pid, []))
+            _, stat, start, command = table[pid]
+            age = int(now - start)
+            if stat.startswith("T") and age >= STOPPED_PROCESS_SECS:
+                words = command.split()
+                name = os.path.basename(words[0]) if words else ""
+                if not (name and SHELL_SAFE_RE.match(name)):
+                    name = "unknown"
+                hits.append((pane, pid, int(start), age, name))
+    return sorted(hits, key=lambda h: h[1])
+
 
 def checkin_rules(f):
     """(name, fires) pairs in precedence order; the first firing rule wins."""
@@ -4759,6 +4812,7 @@ def checkin_report(ns, rd):
     payload_root = state_root().parent
     changed = poll is None
     now_ns = time.time_ns()
+    scan = {}
     for tf in task_record_files(rd / "tasks"):
         try:
             task = json.loads(read_payload_text(tf))
@@ -4785,12 +4839,27 @@ def checkin_report(ns, rd):
              f"head={(f['head'] or 'unknown')[:7]} ahead={f['ahead']} "
              f"dirty={f['dirty']} done={f['done']} review={f['review']} "
              f"hint={f['hint']} action={f['action']} wake={f['wake']}", task, f)
+        if _runtime_rows(task):
+            if "table" not in scan:
+                import herdr_dispatch  # lazy: herdr_dispatch imports this module
+                try:
+                    scan["table"] = herdr_dispatch._process_table()
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    scan["table"] = None
+            if scan["table"] is not None:
+                for pane, pid, start, age, name in stopped_processes(task, scan["table"], time.time()):
+                    emit(f"stopped-process {f['task_id']} pane={pane} pid={pid} "
+                         f"started={start} age={age // 60}m cmd={name}")
+                    changed = True
         if task.get("status") == "review-dispatched":
             d = review_deadline(rd, task, now_ns)
             if d["state"] in ("overdue", "expired"):
                 emit(f"review-overdue {f['task_id']} state={d['state']} "
                      f"launch={d['launch']} remaining={d['remaining']}")
                 changed = True
+    if "table" in scan and scan["table"] is None:
+        emit("process-scan: failed")
+        changed = True
     for line in relay_lines(rd):
         emit(line)
         changed = True
@@ -10596,6 +10665,8 @@ def _main(argv=None) -> int:
                 extra = next_line(task, facts, ctx)
                 if extra and extra.startswith("  next: ask "):
                     extra = away_ask_line(extra, facts, away_state, queued, ctx)
+            elif line.startswith(("stopped-process ", "process-scan: failed")):
+                extra = "  next: read references/checkin-actions.md (stopped-process)"
             elif line.startswith("review-overdue "):
                 extra = "  next: read references/review-dispatch-details.md (Review deadline bound)"
             elif line.startswith("rollover-due "):
