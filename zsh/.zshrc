@@ -209,3 +209,8 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # Armed herdr agent sessions: put the gh shim back in front after startup
 # rewrote PATH. A no-op in any other shell (bin/herdr-shims/path.sh).
 [[ -r "${${(%):-%N}:A:h:h}/bin/herdr-shims/path.sh" ]] && source "${${(%):-%N}:A:h:h}/bin/herdr-shims/path.sh"
+
+# todos-sync notice: install/common/todos-sync.sh writes this file while background sync keeps failing.
+_todos_sync_alert="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/todos-sync/alert"
+[[ -f $_todos_sync_alert ]] && print -r -- "[WARNING] $(<$_todos_sync_alert)"
+unset _todos_sync_alert

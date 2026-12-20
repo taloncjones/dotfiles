@@ -115,6 +115,7 @@ sh install/ai-update.test.sh
 sh .claude/skills/dotfiles-diagnostics-and-tooling/scripts/symlink-audit.test.sh
 sh install/repo-sync.test.sh
 sh install/personal-store.test.sh
+bash install/todos-sync.test.sh
 sh claude/hooks/settings-drift-check.test.sh
 "
 

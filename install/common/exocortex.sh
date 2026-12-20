@@ -264,6 +264,7 @@ cmd_install() {
   ensure_clone
   audit_links
   link_and_import
+  DOTFILEDIR="$DOTFILEDIR" bash "$HERE/todos-sync.sh" install
 }
 
 case "${1:-}" in

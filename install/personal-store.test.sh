@@ -23,6 +23,14 @@ GCFG="$TMP/gitconfig"
 printf '[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\thooksPath = /dev/null\n[commit]\n\tgpgsign = false\n' >"$GCFG"
 g() { GIT_CONFIG_GLOBAL="$GCFG" GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 
+# Stub launchctl and systemctl so no install touches the real service manager.
+STUBS="$TMP/stubs"; mkdir -p "$STUBS"
+printf '#!/bin/sh\nexit 0\n' >"$STUBS/launchctl"; cp "$STUBS/launchctl" "$STUBS/systemctl"; chmod +x "$STUBS/launchctl" "$STUBS/systemctl"
+# agent_unit <home>: print "yes" when a sync unit file was written under <home>.
+agent_unit() {
+    if [ -e "$1/Library/LaunchAgents/dotfiles.todos-sync.plist" ] || [ -e "$1/.config/systemd/user/dotfiles-todos-sync.timer" ]; then echo yes; else echo no; fi
+}
+
 # hx <home> <remote> <dotfiles> <command...>: run with a hermetic environment.
 # Extra variables go through `env NAME=value` inside <command...>.
 hx() {
@@ -32,7 +40,7 @@ hx() {
         -u GIT_SSH_COMMAND -u GIT_DIR -u GIT_WORK_TREE -u XDG_STATE_HOME \
         -u TODOS_OFFLINE -u TODOS_SYNC_TIMEOUT -u TODOS_LOCK_WAIT -u TODOS_REGISTRY \
         -u HERDR_ENV -u HERDR_WORKSPACE_ID -u HERDR_PANE_ID -u HERDR_TAB_ID \
-        HOME="$h" GIT_CONFIG_GLOBAL="$GCFG" GIT_CONFIG_NOSYSTEM=1 \
+        HOME="$h" PATH="$STUBS:$PATH" GIT_CONFIG_GLOBAL="$GCFG" GIT_CONFIG_NOSYSTEM=1 \
         EXOCORTEX_REMOTE="$r" DOTFILEDIR="$d" "$@"
 }
 realpath_of() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
@@ -73,15 +81,18 @@ H=$(new_home workdf); W="$H/Git/work/acme"; g init -q "$W"; g -C "$W" commit -q 
 mkdir -p "$W/.todos/pending"; R="$TMP/workdf.git"; seeded_remote "$R"
 out=$(hx "$H" "$R" "$W" bash "$EXO" install); rc=$?
 if [ "$rc" = 0 ] && [ ! -e "$H/Git/personal/exocortex" ] && [ -d "$W/.todos" ] && [ ! -L "$W/.todos" ]; then pass "install: a work DOTFILEDIR skips and clones nothing"; else fail "install: a work DOTFILEDIR skips and clones nothing ($out)"; fi
+[ "$(agent_unit "$H")" = no ] && pass "install: work config installs no sync agent" || fail "install: work config installs no sync agent"
 
 H=$(new_home cloud); DF=$(dotfiles_fixture "$H"); R="$TMP/cloud.git"; seeded_remote "$R"
 out=$(hx "$H" "$R" "$DF" env CLAUDE_CODE_REMOTE=true bash "$EXO" install); rc=$?
 case "$rc|$out" in "0|[exocortex] skip: cloud container") [ ! -L "$DF/.todos" ] && [ ! -e "$H/Git/personal/exocortex" ] && pass "install skip: cloud container" || fail "install skip: cloud container" ;; *) fail "install skip: cloud container ($rc|$out)" ;; esac
+[ "$(agent_unit "$H")" = no ] && pass "install: cloud skip installs no sync agent" || fail "install: cloud skip installs no sync agent"
 
 H=$(new_home linked); DF=$(dotfiles_fixture "$H"); R="$TMP/linked.git"; seeded_remote "$R"
 g -C "$DF" worktree add -q "$H/Git/personal/dotfiles-wt" -b wt
 out=$(hx "$H" "$R" "$H/Git/personal/dotfiles-wt" bash "$EXO" install); rc=$?
 case "$rc|$out" in "0|[exocortex] skip:"*"not the primary checkout"*) pass "install skip: not the primary checkout" ;; *) fail "install skip: not the primary checkout ($rc|$out)" ;; esac
+[ "$(agent_unit "$H")" = no ] && pass "install: non-primary checkout installs no sync agent" || fail "install: non-primary checkout installs no sync agent"
 
 H=$(new_home unreachable); DF=$(dotfiles_fixture "$H"); mkdir -p "$TMP/notgit"
 out=$(hx "$H" "$TMP/notgit" "$DF" bash "$EXO" install); rc=$?
@@ -116,6 +127,7 @@ case "$rc|$out" in "0|[exocortex] skip:"*"not a git clone"*) [ ! -L "$DF/.todos"
 H=$(new_home empty); DF=$(dotfiles_fixture "$H"); R="$TMP/empty.git"; g init -q --bare "$R"
 out=$(hx "$H" "$R" "$DF" bash "$EXO" install 2>/dev/null); rc=$?
 case "$rc|$out" in *"[exocortex] skip: store has no commits; run seed"*) [ -d "$H/Git/personal/exocortex/.git" ] && [ ! -L "$DF/.todos" ] && pass "install skip: empty store says to run seed" || fail "install skip: empty store says to run seed" ;; *) fail "install skip: empty store says to run seed ($rc|$out)" ;; esac
+[ "$(agent_unit "$H")" = no ] && pass "install: unseeded store installs no sync agent" || fail "install: unseeded store installs no sync agent"
 # R17b: once the remote is seeded elsewhere, the empty clone picks it up.
 seed_into "$R"
 out=$(hx "$H" "$R" "$DF" bash "$EXO" install 2>&1); rc=$?
@@ -141,6 +153,7 @@ if [ -L "$DF/.todos" ] && [ -f "$f" ] && ls -d "$STATE"/*.imported >/dev/null 2>
     && [ "$(g -C "$CLONE" log -1 --format=%s -- repos/dotfiles/.todos/pending/2026-01-01-local-item.md)" = "todos: import" ] \
     && [ "$(g -C "$R" rev-parse main)" = "$(g -C "$CLONE" rev-parse HEAD)" ]; then
     pass "install: first run moves, links, imports and pushes"; else fail "install: first run moves, links, imports and pushes ($out)"; fi
+[ "$(agent_unit "$H")" = yes ] && pass "install: success installs the sync agent" || fail "install: success installs the sync agent"
 case "$(realpath_of "$DF/.todos")" in */repos/dotfiles/.todos) pass "install: link realpath keeps a .todos component" ;; *) fail "install: link realpath keeps a .todos component" ;; esac
 head=$(g -C "$CLONE" rev-parse HEAD); n=$(ls "$STATE" | wc -l)
 hx "$H" "$R" "$DF" bash "$EXO" install >/dev/null 2>&1
