@@ -26,7 +26,7 @@
 #   todos.sh serve [--port N] [--open] [--online] [--completed N]   serve the board on 127.0.0.1 with note forms
 #   todos.sh note <exact-id> <Problem|Solution|Verification> [--expect-sha HEX]   append stdin to a section
 #   todos.sh sync                       commit, pull and push a store-backed .todos
-#   todos.sh import <dir>               merge a directory of todos in (newest wins)
+#   todos.sh import <dir>               merge a directory of todos in (union, conflict copies)
 #
 # Store mode: when .todos resolves into a separate git repository that opted
 # in with `git config todos.store true`, verbs lock that repository, commit,

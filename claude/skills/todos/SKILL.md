@@ -33,8 +33,9 @@ repository in sync on every call: it takes a lock, commits hand edits one
 file at a time, pulls (`rebase --autostash`), commits its own change and
 pushes. Offline, verbs still work and print `todos: sync skipped: ...`;
 the next online call pushes. `todos.sh sync` does the same with no other
-change, and `todos.sh import <dir>` merges a directory of todos in (newer
-file wins, a completed todo beats a pending one). `ready` never touches
+change, and `todos.sh import <dir>` merges a directory of todos in as a
+union: a differing file keeps the store copy and the other version lands in
+`conflicts/`, a completed todo beats a pending one, and no version is lost. `ready` never touches
 the network.
 
 Only the personal Claude config may use a store-backed `.todos`: with

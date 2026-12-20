@@ -1952,7 +1952,6 @@ test_import_rules() {
   assert_eq "import: copies absent file" \
     "$(cat "$d/pending/2026-01-01-absent.md")|$(stg -C "$root/a-store" log -1 --format=%s -- repos/dotfiles/.todos/pending/2026-01-01-absent.md)" \
     "src|todos: import"
-  assert_eq "import: newer source replaces" "$(cat "$d/pending/2026-01-01-newer.md")" "src v2"
   assert_eq "import: older source kept" "$(cat "$d/pending/2026-01-01-older.md")" "store v1"
   assert_eq "import: tie keeps store" "$(cat "$d/pending/2026-01-01-tie.md")" "store v1"
   assert_eq "import: closure from store completed" \
@@ -1966,23 +1965,82 @@ test_import_rules() {
 }
 test_import_rules
 
-test_import_newer_machine_and_rerun() {
-  local root s1 s2 d before; root=$(canon_helper "$(mktemp -d)")
+test_import_conflicts() {
+  local root s d c n; root=$(canon_helper "$(mktemp -d)")
   mk_remote "$root"; mk_side "$root" a
-  d="$root/a-store/repos/dotfiles/.todos"
-  s1="$root/s1"; mkdir -p "$s1/pending"
-  printf 'machine A\n' >"$s1/pending/2026-01-01-x.md"; set_mtime "$s1/pending/2026-01-01-x.md" "$T_FEB"
-  (cd "$root/a" && st import "$s1") >/dev/null 2>&1
-  s2="$root/s2"; mkdir -p "$s2/pending"
-  printf 'machine B\n' >"$s2/pending/2026-01-01-x.md"; set_mtime "$s2/pending/2026-01-01-x.md" "$T_MAR"
-  (cd "$root/a" && st import "$s2") >/dev/null 2>&1
-  assert_eq "import: newer machine wins after earlier import" "$(cat "$d/pending/2026-01-01-x.md")" "machine B"
+  d="$root/a-store/repos/dotfiles/.todos"; c="$d/conflicts"
+  printf 'store A\n' >"$d/pending/2026-01-01-x.md"
+  printf 'store done\n' >"$d/completed/2026-01-01-y.md"
+  printf 'store pending z\n' >"$d/pending/2026-01-01-z.md"
+  printf 'store pending w\n' >"$d/pending/2026-01-01-w.md"
+  stg -C "$root/a-store" add -A; stg -C "$root/a-store" commit -qm fixture
+  s="$root/src"; mkdir -p "$s/pending" "$s/completed"
+  printf 'src B\n' >"$s/pending/2026-01-01-x.md"
+  printf 'src pending y\n' >"$s/pending/2026-01-01-y.md"
+  printf 'src done z\n' >"$s/completed/2026-01-01-z.md"
+  printf 'src done w\n' >"$s/completed/2026-01-01-w.md"
+  printf 'src pending w\n' >"$s/pending/2026-01-01-w.md"
+  (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1
+  assert_eq "import: differing file saved as conflict" \
+    "$(cat "$c"/pending/2026-01-01-x.*.md)" "src B"
+  assert_eq "import: store copy kept on conflict" "$(cat "$d/pending/2026-01-01-x.md")" "store A"
+  assert_eq "import: completed elsewhere keeps pending note as conflict" \
+    "$(cat "$c"/pending/2026-01-01-y.*.md)" "src pending y"
+  assert_eq "import: completed in source keeps store pending note as conflict" \
+    "$(cat "$c"/pending/2026-01-01-z.*.md)|$([ -e "$d/pending/2026-01-01-z.md" ] && echo open || echo closed)" \
+    "store pending z|closed"
+  assert_eq "import: two discarded versions both preserved" \
+    "$(cat "$c"/pending/2026-01-01-w.*.md | sort | tr '\n' ',')" "src pending w,store pending w,"
+  n=$(find "$c" -type f | wc -l | tr -d ' ')
   before=$(stg -C "$root/a-store" rev-list --count HEAD)
-  (cd "$root/a" && st import "$s2") >/dev/null 2>&1
+  (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1
+  assert_eq "import: rerun adds no conflict copy" \
+    "$(stg -C "$root/a-store" rev-list --count HEAD)|$(find "$c" -type f | wc -l | tr -d ' ')" "$before|$n"
+  rm -rf "$root"
+}
+test_import_conflicts
+
+test_import_rerun_no_commit() {
+  local root s before; root=$(canon_helper "$(mktemp -d)")
+  mk_remote "$root"; mk_side "$root" a
+  s="$root/s1"; mkdir -p "$s/pending"; printf 'machine A\n' >"$s/pending/2026-01-01-x.md"
+  (cd "$root/a" && st import "$s") >/dev/null 2>&1
+  before=$(stg -C "$root/a-store" rev-list --count HEAD)
+  (cd "$root/a" && st import "$s") >/dev/null 2>&1
   assert_eq "import: rerun makes no commit" "$(stg -C "$root/a-store" rev-list --count HEAD)" "$before"
   rm -rf "$root"
 }
-test_import_newer_machine_and_rerun
+test_import_rerun_no_commit
+
+test_import_interrupted_closure() {
+  local root s d; root=$(canon_helper "$(mktemp -d)")
+  mk_remote "$root"; mk_side "$root" a
+  d="$root/a-store/repos/dotfiles/.todos"
+  printf 'same\n' >"$d/pending/2026-01-01-x.md"; printf 'same\n' >"$d/completed/2026-01-01-x.md"
+  stg -C "$root/a-store" add -A; stg -C "$root/a-store" commit -qm fixture
+  s="$root/src"; mkdir -p "$s/completed"; printf 'same\n' >"$s/completed/2026-01-01-x.md"
+  (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1
+  assert_eq "import: rerun finishes an interrupted closure" \
+    "$([ -e "$d/pending/2026-01-01-x.md" ] && echo open || echo closed)|$(find "$d/conflicts" -type f 2>/dev/null | wc -l | tr -d ' ')" "closed|0"
+  rm -rf "$root"
+}
+test_import_interrupted_closure
+
+test_import_edited_conflict_blocks() {
+  local root s d f rc; root=$(canon_helper "$(mktemp -d)")
+  mk_remote "$root"; mk_side "$root" a
+  d="$root/a-store/repos/dotfiles/.todos"
+  printf 'store done\n' >"$d/completed/2026-01-01-x.md"
+  stg -C "$root/a-store" add -A; stg -C "$root/a-store" commit -qm fixture
+  s="$root/src"; mkdir -p "$s/pending"; printf 'src note\n' >"$s/pending/2026-01-01-x.md"
+  (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1
+  f=$(ls "$d"/conflicts/pending/2026-01-01-x.*.md); printf 'edited\n' >"$f"
+  rc=0; (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1 || rc=$?
+  assert_eq "import: edited conflict copy blocks removal" \
+    "$rc|$(cat "$f")|$(cat "$s/pending/2026-01-01-x.md")" "1|edited|src note"
+  rm -rf "$root"
+}
+test_import_edited_conflict_blocks
 
 test_import_interrupted_keeps_mtime() {
   local root s d; root=$(canon_helper "$(mktemp -d)")

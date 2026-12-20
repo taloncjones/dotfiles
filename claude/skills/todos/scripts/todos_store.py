@@ -11,6 +11,7 @@ process dies, and the lock descriptor is not inherited by the command.
 
 import fcntl
 import filecmp
+import hashlib
 import os
 import shutil
 import subprocess
@@ -125,20 +126,39 @@ def source_files(src):
     return out
 
 
-def store_time(repo, path):
-    if repo:
-        out = git(repo, "log", "-1", "--format=%at", "--", path)
-        if out.returncode == 0 and out.stdout.strip():
-            return int(out.stdout.strip())
-    return int(os.stat(path).st_mtime)
-
-
 def copy(src, dst):
     """Copy with mtime through a store-ignored temp name, then rename."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.tmp.{os.getpid()}")
     shutil.copy2(src, tmp)
     os.replace(tmp, dst)
+
+
+def same(a, b):
+    return filecmp.cmp(a, b, shallow=False)
+
+
+def preserve(repo, dst, rel, path):
+    """Save `path` as conflicts/<dir>/<stem>.<sha12><suffix>; return its repo path or None.
+
+    The copy is written and committed before the caller skips or removes the
+    version it preserves. None means the version must stay where it is.
+    """
+    with open(path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:12]
+    folder, base = os.path.split(rel)
+    stem, suffix = os.path.splitext(base)
+    out = os.path.join(dst, "conflicts", folder, f"{stem}.{digest}{suffix}")
+    if os.path.exists(out):
+        if same(path, out):
+            return out
+        print(f"todos: import: conflict copy {out} was edited; resolve it and rerun", file=sys.stderr)
+        return None
+    copy(path, out)
+    if repo and not commit_paths(repo, [out], "todos: import", int(os.stat(path).st_mtime)):
+        print(f"todos: sync skipped: commit refused for {rel}", file=sys.stderr)
+        return None
+    return out
 
 
 def import_tree(argv):
@@ -148,37 +168,47 @@ def import_tree(argv):
     src, dst = argv[0], argv[1]
     repo = argv[3] if len(argv) == 4 else None
     ok = True
+
+    def conflict(rel, path):
+        out = preserve(repo, dst, rel, path)
+        if out is None:
+            return False
+        print(f"conflict {rel} -> {os.path.relpath(out, dst)}")
+        return True
+
     for rel in source_files(src):
         s, d = os.path.join(src, rel), os.path.join(dst, rel)
         mtime = int(os.stat(s).st_mtime)
         bucket, _, name = rel.partition(os.sep)
         top = os.sep not in name
-        if bucket == "pending" and top and (
-            os.path.exists(os.path.join(dst, "completed", name))
-            or os.path.exists(os.path.join(src, "completed", name))
-        ):
-            print(f"closed {rel}")
-            continue
+        if bucket == "pending" and top:
+            done = [p for p in (os.path.join(dst, "completed", name), os.path.join(src, "completed", name)) if os.path.exists(p)]
+            if done:
+                if same(s, done[0]):
+                    print(f"closed {rel}")
+                elif not conflict(rel, s):
+                    ok = False
+                continue
         extra = []
+        copied = not os.path.exists(d)
+        if copied:
+            copy(s, d)
+            print(f"copied {rel}")
+        elif not same(s, d):
+            if not conflict(rel, s):
+                ok = False
+            continue
         if bucket == "completed" and top:
             stale = os.path.join(dst, "pending", name)
             if os.path.exists(stale):
-                os.remove(stale)
-                extra.append(stale)
-                print(f"closed pending/{name}")
-        if not os.path.exists(d):
-            copy(s, d)
-            print(f"copied {rel}")
-        elif filecmp.cmp(s, d, shallow=False):
-            if not extra:
-                continue
-        elif mtime > store_time(repo, d):
-            copy(s, d)
-            print(f"replaced {rel}")
-        else:
-            print(f"kept {rel}")
-            if not extra:
-                continue
+                if same(stale, d) or conflict(os.path.join("pending", name), stale):
+                    os.remove(stale)
+                    extra.append(stale)
+                    print(f"closed pending/{name}")
+                else:
+                    ok = False
+        if not (copied or extra):
+            continue
         if repo and not commit_paths(repo, [d, *extra], "todos: import", mtime):
             print(f"todos: sync skipped: commit refused for {rel}", file=sys.stderr)
             ok = False
