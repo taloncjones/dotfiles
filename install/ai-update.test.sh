@@ -31,7 +31,7 @@ git -C "$DOTFILEDIR" init -q
 git -C "$DOTFILEDIR" add -A
 AI_UPDATE="$DOTFILEDIR/$AI_UPDATE"
 
-# One leftover that the first run must move to the scratch HOME's backup.
+# One leftover that the first run must delete.
 printf 'ecc\n' >"$DOTFILEDIR/claude/commands/leftover.md"
 printf '%s commands/leftover.md\n' "$(git hash-object --no-filters "$DOTFILEDIR/claude/commands/leftover.md")" \
     >>"$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
@@ -60,11 +60,10 @@ if run_ai_update >"$TMP/out.log" 2>&1; then
 else
     fail "ai-update exits 0 against scratch HOME (see $TMP/out.log)"
 fi
-if [ ! -e "$DOTFILEDIR/claude/commands/leftover.md" ] &&
-   [ "$(cat "$SCRATCH_HOME"/.local/state/dotfiles/ecc-retired-*/claude/commands/leftover.md)" = ecc ]; then
-    pass "ai-update moves a leftover ECC file to the backup"
+if [ ! -e "$DOTFILEDIR/claude/commands/leftover.md" ]; then
+    pass "ai-update deletes a leftover ECC file"
 else
-    fail "ai-update moves a leftover ECC file to the backup"
+    fail "ai-update deletes a leftover ECC file"
 fi
 
 # Claude layer: both config dirs linked and settings reconciled.

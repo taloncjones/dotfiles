@@ -6,7 +6,7 @@ custom_home="$(mktemp -d)"
 repo_dir="$(mktemp -d)"
 repo_dir="$(cd "$repo_dir" && pwd -P)"
 trap 'rm -rf "$test_home" "$custom_home" "$repo_dir"' EXIT HUP INT TERM
-# link.sh moves leftover ECC files out of its own checkout, so run a scratch copy.
+# link.sh deletes leftover ECC files from its own checkout, so run a scratch copy.
 live_untracked() { git -C "$live_dir" ls-files --others -- claude/agents claude/commands claude/hooks; }
 live_before="$(live_untracked)"
 (cd "$live_dir" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$repo_dir"

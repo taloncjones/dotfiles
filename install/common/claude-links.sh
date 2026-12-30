@@ -792,16 +792,15 @@ sys.exit(status)
 PY
 }
 
-# Move the files an old full ECC install wrote into claude/{agents,commands,hooks}
-# through the ~/.claude* symlinks to a backup dir. Those files are untracked, so
-# git status and the plugin sweep both miss them. Only exact copies move, matched
-# by blob hash; an edited copy is reported and stays.
-# Usage: sweep_ecc_copies <label>. Returns 1 when a copy could not be moved.
+# Delete the files an old full ECC install wrote into claude/{agents,commands,hooks}
+# through the ~/.claude* symlinks. Those files are untracked, so git status and
+# the plugin sweep both miss them. Only exact copies go, matched by blob hash; an
+# edited copy is reported and stays.
+# Usage: sweep_ecc_copies <label>. Returns 1 when a copy could not be deleted.
 sweep_ecc_copies() {
   local label="${1:?sweep_ecc_copies: label required}"
   local list="$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
-  local backup path rel blob untracked moved=0 failed=0
-  backup="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/ecc-retired-$(date +%Y%m%d%H%M%S)"
+  local path rel blob untracked deleted=0 failed=0
 
   git -C "$DOTFILEDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   untracked="$(git -C "$DOTFILEDIR" ls-files --others -- claude/agents claude/commands claude/hooks)" || {
@@ -821,14 +820,14 @@ sweep_ecc_copies() {
       echo "$label [INFO] $path has an ECC file name but different content; left in place"
       continue
     fi
-    mkdir -p "$backup/$(dirname "$path")" && mv "$DOTFILEDIR/$path" "$backup/$path" || {
-      echo "$label [X] could not move $path to $backup"
+    rm -f "$DOTFILEDIR/$path" || {
+      echo "$label [X] could not delete $path"
       failed=1
       break
     }
-    moved=$((moved + 1))
+    deleted=$((deleted + 1))
   done <<<"$untracked"
-  [ "$moved" -eq 0 ] || echo "$label [OK] Moved $moved leftover ECC files to $backup"
+  [ "$deleted" -eq 0 ] || echo "$label [OK] Deleted $deleted leftover ECC files"
   return "$failed"
 }
 

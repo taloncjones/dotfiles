@@ -1730,8 +1730,8 @@ else
 fi
 
 # --- sweep_ecc_copies --------------------------------------------------
-# Fixture repo with its own hash list: an exact ECC copy moves to the backup;
-# an edited copy, a user file and a tracked file stay.
+# Fixture repo with its own hash list: an exact ECC copy is deleted; an
+# edited copy, a user file and a tracked file stay.
 CPFIX="$TMP/ecc-copies"
 mkdir -p "$CPFIX/claude/agents" "$CPFIX/claude/commands" "$CPFIX/claude/hooks" "$CPFIX/install/common"
 git -C "$CPFIX" init -q
@@ -1746,13 +1746,12 @@ ECC_BLOB="$(git hash-object --no-filters "$CPFIX/claude/commands/plan.md")"
 for f in commands/plan.md agents/planner.md commands/tdd.md commands/pr.md; do
     printf '%s %s\n' "$ECC_BLOB" "$f"
 done >"$CPFIX/install/common/ecc-legacy-blobs.txt"
-if (DOTFILEDIR="$CPFIX" XDG_STATE_HOME="$TMP/ecc-state" sweep_ecc_copies "[test]") >"$TMP/out" 2>&1 &&
-   grep -qF '[test] [OK] Moved 2 leftover ECC files' "$TMP/out" &&
-   [ ! -e "$CPFIX/claude/commands/plan.md" ] && [ ! -e "$CPFIX/claude/agents/planner.md" ] &&
-   [ "$(cat "$TMP"/ecc-state/dotfiles/ecc-retired-*/claude/commands/plan.md)" = ecc ]; then
-    pass "ECC sweep moves exact untracked copies to a backup, ignored or not"
+if (DOTFILEDIR="$CPFIX" sweep_ecc_copies "[test]") >"$TMP/out" 2>&1 &&
+   grep -qF '[test] [OK] Deleted 2 leftover ECC files' "$TMP/out" &&
+   [ ! -e "$CPFIX/claude/commands/plan.md" ] && [ ! -e "$CPFIX/claude/agents/planner.md" ]; then
+    pass "ECC sweep deletes exact untracked copies, ignored or not"
 else
-    fail "ECC sweep moves exact untracked copies to a backup, ignored or not"
+    fail "ECC sweep deletes exact untracked copies, ignored or not"
 fi
 if [ -f "$CPFIX/claude/commands/tdd.md" ] && [ -f "$CPFIX/claude/commands/local-only.md" ] &&
    [ -f "$CPFIX/claude/commands/pr.md" ] &&
@@ -1763,16 +1762,17 @@ else
     fail "ECC sweep keeps edited, user and tracked files"
 fi
 printf 'ecc\n' >"$CPFIX/claude/commands/plan.md"
-printf 'not a dir\n' >"$TMP/ecc-state-file"
-if (DOTFILEDIR="$CPFIX" XDG_STATE_HOME="$TMP/ecc-state-file" sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
-    fail "ECC sweep fails and keeps the file when the backup cannot be written"
-elif [ -f "$CPFIX/claude/commands/plan.md" ] && grep -qF '[test] [X] could not move' "$TMP/out"; then
-    pass "ECC sweep fails and keeps the file when the backup cannot be written"
+if (DOTFILEDIR="$CPFIX"
+    rm() { return 1; }
+    sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
+    fail "ECC sweep fails and names a file it cannot delete"
+elif [ -f "$CPFIX/claude/commands/plan.md" ] && grep -qF '[test] [X] could not delete claude/' "$TMP/out"; then
+    pass "ECC sweep fails and names a file it cannot delete"
 else
-    fail "ECC sweep fails and keeps the file when the backup cannot be written"
+    fail "ECC sweep fails and names a file it cannot delete"
 fi
 
-if (DOTFILEDIR="$CPFIX" XDG_STATE_HOME="$TMP/ecc-state-hash"
+if (DOTFILEDIR="$CPFIX"
     git() { [ "$1" = hash-object ] && return 128; command git "$@"; }
     sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
     fail "ECC sweep reports a file it cannot read and keeps it"
