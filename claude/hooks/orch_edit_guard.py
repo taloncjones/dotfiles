@@ -121,25 +121,54 @@ raises can un-fence a fenced session. Malformed state files still have
 defined outcomes: a bad owner.json is skipped, a bad marker is no marker.
 """
 
+import os
+import sys
+
+if __name__ == "__main__" and os.environ.get("HERDR_ENV") != "1":
+    # Outside herdr decide() allows every payload, so skip the imports below.
+    # The payload is still drained so the writer never sees a closed pipe.
+    try:
+        sys.stdin.buffer.read()
+    except Exception:  # noqa: BLE001, S110 -- the verdict does not depend on it
+        pass
+    sys.exit(0)
+
+import importlib
 import json
 import math
-import os
 import re
 import secrets
 import shlex
 import stat
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # never leave __pycache__ under the hooks dir
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import herdr_bindings as bindings
-import herdr_capabilities as herdr_caps
-import herdr_orch_core as core
+HOOKS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(HOOKS_DIR))
+sys.path.insert(0, str(HOOKS_DIR.parent / "skills" / "lib"))
 import rm_guard
 from workflow_context import account_scope, repository_context
+
+
+class LazyModule:
+    """A sibling module imported on first attribute access.
+
+    With bytecode writes off, importing herdr_orch_core compiles all of it on
+    every call, and a call that names no write target never uses it. A failed
+    import raises at the point of use, inside decide()."""
+
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, attr):
+        return getattr(importlib.import_module(self._name), attr)
+
+
+bindings = LazyModule("herdr_bindings")
+herdr_caps = LazyModule("herdr_capabilities")
+core = LazyModule("herdr_orch_core")
 
 TOOLS = ("Edit", "Write", "Bash")
 SESSION_ID_RE = re.compile(
