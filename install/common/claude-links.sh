@@ -800,7 +800,7 @@ PY
 sweep_ecc_copies() {
   local label="${1:?sweep_ecc_copies: label required}"
   local list="$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
-  local backup path rel blob untracked moved=0
+  local backup path rel blob untracked moved=0 failed=0
   backup="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/ecc-retired-$(date +%Y%m%d%H%M%S)"
 
   git -C "$DOTFILEDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
@@ -812,18 +812,24 @@ sweep_ecc_copies() {
     rel="${path#claude/}"
     [ -f "$DOTFILEDIR/$path" ] && [ ! -L "$DOTFILEDIR/$path" ] || continue
     awk -v r="$rel" '$2 == r { found = 1 } END { exit !found }' "$list" || continue
-    blob="$(git hash-object --no-filters "$DOTFILEDIR/$path")" || return 1
+    blob="$(git hash-object --no-filters "$DOTFILEDIR/$path")" || {
+      echo "$label [X] could not read $path; ECC copies not fully swept"
+      failed=1
+      break
+    }
     if ! grep -qxF "$blob $rel" "$list"; then
       echo "$label [INFO] $path has an ECC file name but different content; left in place"
       continue
     fi
     mkdir -p "$backup/$(dirname "$path")" && mv "$DOTFILEDIR/$path" "$backup/$path" || {
       echo "$label [X] could not move $path to $backup"
-      return 1
+      failed=1
+      break
     }
     moved=$((moved + 1))
   done <<<"$untracked"
   [ "$moved" -eq 0 ] || echo "$label [OK] Moved $moved leftover ECC files to $backup"
+  return "$failed"
 }
 
 # Name the projects whose own .claude settings turn a retired plugin back on.
@@ -853,10 +859,13 @@ def read_object(path, key):
 
 found = []
 for project in sorted(read_object(state, "projects")):
-    for name in ("settings.json", "settings.local.json"):
-        path = os.path.join(project, ".claude", name)
-        enabled = read_object(path, "enabledPlugins")
-        plugins = [p for p in retired if enabled.get(p) is True]
+    shared = os.path.join(project, ".claude", "settings.json")
+    local = os.path.join(project, ".claude", "settings.local.json")
+    # settings.local.json outranks settings.json, so a local false wins.
+    source = {plugin: (path, value) for path in (shared, local)
+              for plugin, value in read_object(path, "enabledPlugins").items()}
+    for path in (shared, local):
+        plugins = [p for p in retired if source.get(p) == (path, True)]
         if plugins:
             found.append(f"{path} ({', '.join(plugins)})")
 if found:
@@ -958,8 +967,10 @@ link_claude_config_dir() {
   seed_machine_local_file "$DOTFILEDIR"/claude/settings.json.tmpl "$cdir"/settings.json
   # Sweep before the reconcile so a retired plugin's settings key goes with it.
   sweep_retired_claude_plugins "$cdir" "[claude-links]" || true
-  warn_retired_plugin_projects "$cdir" "[claude-links]" || true
   reconcile_claude_settings_file "$DOTFILEDIR"/claude/settings.json.tmpl "$cdir"/settings.json || true
+  # After the reconcile: ~/.claude/settings.json is also a project file when
+  # the home directory is a known project.
+  warn_retired_plugin_projects "$cdir" "[claude-links]" || true
   ln -sf "$DOTFILEDIR"/claude/commands "$cdir"/commands
   ln -sf "$DOTFILEDIR"/claude/agents "$cdir"/agents
   ln -sf "$DOTFILEDIR"/claude/hooks "$cdir"/hooks

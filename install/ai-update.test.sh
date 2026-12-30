@@ -17,8 +17,24 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ai-update-test.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
-DOTFILEDIR="$(pwd)"
+# The update moves leftover ECC files out of its own checkout, so it runs from a
+# scratch copy: on a live checkout it would move real files into this test's
+# temporary HOME, which the trap deletes.
+LIVE="$(pwd)"
+live_untracked() { git -C "$LIVE" ls-files --others -- claude/agents claude/commands claude/hooks; }
+LIVE_BEFORE="$(live_untracked)"
+DOTFILEDIR="$TMP/repo"
 export DOTFILEDIR
+mkdir -p "$DOTFILEDIR"
+git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - | tar -xf - -C "$DOTFILEDIR"
+git -C "$DOTFILEDIR" init -q
+git -C "$DOTFILEDIR" add -A
+AI_UPDATE="$DOTFILEDIR/$AI_UPDATE"
+
+# One leftover that the first run must move to the scratch HOME's backup.
+printf 'ecc\n' >"$DOTFILEDIR/claude/commands/leftover.md"
+printf '%s commands/leftover.md\n' "$(git hash-object --no-filters "$DOTFILEDIR/claude/commands/leftover.md")" \
+    >>"$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
 
 # Run the scoped update against a scratch HOME with a SANITIZED environment:
 # CODEX_HOME pinned into the scratch (inheriting the real one would let the
@@ -43,6 +59,12 @@ if run_ai_update >"$TMP/out.log" 2>&1; then
     pass "ai-update exits 0 against scratch HOME"
 else
     fail "ai-update exits 0 against scratch HOME (see $TMP/out.log)"
+fi
+if [ ! -e "$DOTFILEDIR/claude/commands/leftover.md" ] &&
+   [ "$(cat "$SCRATCH_HOME"/.local/state/dotfiles/ecc-retired-*/claude/commands/leftover.md)" = ecc ]; then
+    pass "ai-update moves a leftover ECC file to the backup"
+else
+    fail "ai-update moves a leftover ECC file to the backup"
 fi
 
 # Claude layer: both config dirs linked and settings reconciled.
@@ -226,6 +248,9 @@ elif grep -qF 'herdr detection override failed' "$TMP/hm2.log" && [ -L "$HM_HOME
 else
     fail "update --ai fails on an invalid herdr remote cache after later steps"
 fi
+
+[ "$(live_untracked)" = "$LIVE_BEFORE" ] \
+    && pass "live checkout keeps its untracked files" || fail "live checkout keeps its untracked files"
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

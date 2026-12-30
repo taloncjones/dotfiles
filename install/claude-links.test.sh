@@ -1772,6 +1772,16 @@ else
     fail "ECC sweep fails and keeps the file when the backup cannot be written"
 fi
 
+if (DOTFILEDIR="$CPFIX" XDG_STATE_HOME="$TMP/ecc-state-hash"
+    git() { [ "$1" = hash-object ] && return 128; command git "$@"; }
+    sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
+    fail "ECC sweep reports a file it cannot read and keeps it"
+elif [ -f "$CPFIX/claude/commands/plan.md" ] && grep -qF '[test] [X] could not read claude/' "$TMP/out"; then
+    pass "ECC sweep reports a file it cannot read and keeps it"
+else
+    fail "ECC sweep reports a file it cannot read and keeps it"
+fi
+
 # --- warn_retired_plugin_projects ---------------------------------------
 WARN_CFG="$TMP/warn-cfg"
 mkdir -p "$WARN_CFG" "$TMP/proj-on/.claude" "$TMP/proj-off/.claude"
@@ -1785,6 +1795,23 @@ if grep -qF "$TMP/proj-on/.claude/settings.json (ecc@ecc)" "$TMP/out" &&
     pass "warning names only projects that enable a retired plugin"
 else
     fail "warning names only projects that enable a retired plugin"
+fi
+printf '{"enabledPlugins": {"ecc@ecc": false}}\n' >"$TMP/proj-on/.claude/settings.local.json"
+if [ -z "$(warn_retired_plugin_projects "$WARN_CFG" "[test]" 2>&1)" ]; then
+    pass "no warning when local settings turn the plugin off"
+else
+    fail "no warning when local settings turn the plugin off"
+fi
+rm -f "$TMP/proj-on/.claude/settings.local.json"
+WARN_HOME="$TMP/warn-home"
+mkdir -p "$WARN_HOME/.claude"
+printf '{"enabledPlugins": {"ecc@ecc": true}}\n' >"$WARN_HOME/.claude/settings.json"
+printf '{"projects": {"%s": {}}}\n' "$WARN_HOME" >"$WARN_HOME/.claude.json"
+(HOME="$WARN_HOME" link_claude_config_dir "$WARN_HOME/.claude") >"$TMP/out" 2>&1
+if ! grep -qF '[WARNING] These project settings' "$TMP/out"; then
+    pass "no warning for user settings the reconcile has just fixed"
+else
+    fail "no warning for user settings the reconcile has just fixed"
 fi
 rm -f "$WARN_CFG/.claude.json"
 if [ -z "$(warn_retired_plugin_projects "$WARN_CFG" "[test]" 2>&1)" ]; then
