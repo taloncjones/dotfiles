@@ -163,10 +163,10 @@ phase-appropriate brief (references/brief-template.md) and model.
    `REPO_ROOT="$(git -C <path-in-repo> rev-parse --show-toplevel)"`.
    **Why (submodule-adjacency mis-anchor):** when the target path sits inside or
    beside a git submodule, a bare `worktree create` can anchor the new worktree
-   to the SUBMODULE instead of the intended repo -- incident 2026-08-28, rw-bess:
-   a `BESS-2334` create defaulted to the `rw-test-infrastructure` submodule
-   (`repo_root: .../rw-test-infrastructure`) because several active workspaces
-   lived there, risking a ticket's work built in the wrong repo. Explicit
+   to the SUBMODULE instead of the intended repo -- incident 2026-08-28:
+   a ticket's create defaulted to a shared submodule (`repo_root:
+   .../<submodule>`) because several active workspaces lived there, risking
+   the ticket's work built in the wrong repo. Explicit
    `--cwd <repo_root>` pins the anchor.
    Parse the `.result` for the new `HERDR_WORKSPACE_ID` and worktree path --
    never derive them. **Then verify the anchor before doing anything else,

@@ -5067,10 +5067,10 @@ LABEL_RENDER_ROWS = (
     ({"task_id": "td-a", "status": "in-progress",
       "title": "Label herdr workspaces with task state, not just the task id"}, "Label herdr workspaces"),
     ({"task_id": "td-a", "status": "completed",
-      "title": "BESS-3473: HIL smoke tiers (#2567)"}, "HIL smoke tiers ( )"),
+      "title": "PROJ-1003: CI smoke tiers (#1234)"}, "CI smoke tiers ( )"),
     ({"task_id": "2026-09-28-label-herdr-workspaces-with-task-state-not-just-the-id",
       "status": "in-progress"}, "label herdr workspaces"),
-    ({"task_id": "BESS-2989", "status": "reviewed", "pr_number": 12}, "co-review"),
+    ({"task_id": "PROJ-1004", "status": "reviewed", "pr_number": 12}, "co-review"),
     ({"task_id": "td-a", "status": "review-dispatched", "title": "PROJ-1 #4"}, "review"),
     ({"task_id": "td-a", "status": "in-progress",
       "title": "Supercalifragilisticexpialidocious words"}, "Supercalifragilisticexpia"),
@@ -5114,8 +5114,8 @@ def test_label_marks_only_owner_waits():
     ):
         assert core.task_label({**short, **fields}, handoff) == "? Fix bus", fields
     assert core.task_label({**short, "status": "reviewed", "pr_number": 7}) == "Fix bus"
-    assert core.task_label({"task_id": "BESS-2989", "status": "reviewed", "pr_number": 12}) == "co-review"
-    assert core.task_label({"task_id": "BESS-1", "status": "reviewed"}) == "open-pr?"
+    assert core.task_label({"task_id": "PROJ-1004", "status": "reviewed", "pr_number": 12}) == "co-review"
+    assert core.task_label({"task_id": "PROJ-1", "status": "reviewed"}) == "open-pr?"
 
 
 def test_label_target_fallback():
@@ -5218,10 +5218,10 @@ def present_argv(fx, *extra):
 def test_present_task_prints_label_without_herdr():
     fx = Fixture()
     try:
-        put_task(fx, "td-a", status="completed", title="HIL smoke tiers")
+        put_task(fx, "td-a", status="completed", title="CI smoke tiers")
         out = core_cli(fx, *present_argv(fx, "--task-id", "td-a"))
         assert out.returncode == 0, out.stderr
-        assert out.stdout == "HIL smoke tiers\n", out.stdout
+        assert out.stdout == "CI smoke tiers\n", out.stdout
         assert fx.calls() == [], fx.calls()
     finally:
         fx.close()

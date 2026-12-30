@@ -6,7 +6,7 @@ repository (the -R/--repo, GH_REPO or api-path repository, else the cwd's
 checkout under ~/Git/personal per workflow_context.account_scope) needs no
 go: the owner is the only contributor there (2026-09-28).
 
-Incident 2026-09-23: on rw-bess #2444 a co-review/herdr flow replied to a
+Incident 2026-09-23: in a work repository a co-review/herdr flow replied to a
 human reviewer; on this repo's PR #170 the director posted after a
 multiple-choice answer given without the text in view. Design 2026-09-29
 (spec 2026-09-29-audience-posting-policy-design.md): maintenance and green

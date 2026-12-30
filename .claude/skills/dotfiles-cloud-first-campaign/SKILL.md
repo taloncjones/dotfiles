@@ -167,7 +167,7 @@ NOT registered (`known_marketplaces.json` and
 registers; see the corrected Phase 1 pin entry.
 
 Observed baseline (2026-07-02, session 1 of a NON-dotfiles repo): the
-hook-only rollout (latam-bess: no Setup script, no committed declaration;
+hook-only rollout (no Setup script, no committed declaration;
 that repo's committed SessionStart hook clones this dotfiles repo and runs
 `bootstrap-cloud.sh`) was audited fresh the same day. The
 asset/identity/settings layer was fully live SAME-session: cloud-doctor exit
