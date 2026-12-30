@@ -163,6 +163,35 @@ Workflow opt-in: withheld for this task
 - Follow the repo's own AGENTS.md/CLAUDE.md and native skill routing for how the work itself
   gets done (worktree/brainstorm/PRD/review pipeline as applicable).
 ```
+Added after the ground rules of an implement brief while `ship.early`
+(`references/state-layout.md`) is not `off` and the task has no `pr_number`.
+A hand-filled fast-path implement brief carries the same block under the same rule.
+```brief:early-push
+## Early push
+Get the work off this machine before the ship step.
+- After your first commit run `git push -u origin <branch-refspec>`. Run it again
+  whenever a step is finished, and last after Close step 1. Always use this
+  explicit refspec.
+- Never amend, rebase or squash a commit you pushed: a force push is blocked.
+- A failed or refused push never stops the task. Do not force it or skip a hook.
+  Carry on, try again after the next commit, and name the failure in your report.
+<early-pr-step>
+```
+```brief:early-pr-auto
+- After the first successful push run
+  `gh repo view <pr_repo> --json visibility --jq .visibility`. Only when it
+  prints `PUBLIC`, take the next step; otherwise open no PR, because a PR would
+  spend a private repository's CI minutes.
+```
+```brief:early-pr-draft
+- Open one draft PR after the first successful push. This is the one exception to
+  the rules that you never open a PR. Skip it when
+  `gh pr list --repo <pr_repo> --head <branch-arg> --json number` returns one. Otherwise run
+  `gh pr create --draft --repo <pr_repo> --base <base-branch> --head <branch-arg>` with
+  a plain-language `--title` and
+  `--body "Work in progress. Not reviewed yet."`. If it fails, carry on. Never
+  mark it ready, edit it or comment on it: the director does that.
+```
 ```brief:close-implement
 ## Close
 When you finish, pause, or fail this phase:
