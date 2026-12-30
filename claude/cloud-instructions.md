@@ -34,11 +34,15 @@ to these.
 - Use the branch the session assigns, otherwise `<user>/<topic-slug>`.
 - PRs target main, squash merge, with a description and test plan.
 - On pushed branches, fix forward with new commits. No amend, no force-push.
-- Merging needs a fresh go from Talon with the final state visible, unless
-  Talon gave this project a standing permission to merge. Then merge only when
-  every check and review it names has passed on the current head.
+- Merging needs a fresh go from Talon with the final state visible. The one
+  exception is a standing permission from Talon to merge in a personal
+  repository, never a work one. It still needs green CI, an approving
+  independent review, and every other check it names, all reread on the
+  current head right before the merge.
 - Outside such a permission, green CI and a clean review mean "ready to
   merge", not approval, and one approval covers one action.
+- Before a delete, `reset --hard`, or merge, read the live state again. Never
+  push straight to `main`.
 - Every PR comment, ticket, or message to other people needs its own go.
 
 ## Verification

@@ -35,6 +35,8 @@ assert "cloud bootstrap installs no plugin" \
 
 assert "cloud instructions stand alone without the machine install" \
     sh -c "test -s claude/cloud-instructions.md && ! rg -q -i '~/\\.claude|~/Git|^@|herdr|codex' claude/cloud-instructions.md"
+assert "cloud merge exception still needs green CI and an independent review" \
+    sh -c "tr -s ' \n' ' ' <claude/cloud-instructions.md | rg -q 'personal repository, never a work one. It still needs green CI, an approving independent review'"
 assert "cloud setup script fetches the tracked cloud instructions" \
     rg -q -F 'raw.githubusercontent.com/taloncjones/dotfiles/main/claude/cloud-instructions.md' CLAUDE.md
 
