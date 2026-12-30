@@ -84,6 +84,7 @@ seed_machine_local_file "$DOTFILEDIR"/ssh/configs/agent.toml "$HOME"/.config/1Pa
 echo "Setting up symbolic links for Claude Code..."
 link_claude_config_dir "$HOME"/.claude
 link_claude_config_dir "$HOME"/.claude-work
+sweep_ecc_copies "[claude-links]" || true
 
 # Private todo store: personal scope only; skips cleanly when unreachable,
 # in cloud containers, or outside ~/Git/personal. See install-layout.md.

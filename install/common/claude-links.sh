@@ -792,6 +792,82 @@ sys.exit(status)
 PY
 }
 
+# Move the files an old full ECC install wrote into claude/{agents,commands,hooks}
+# through the ~/.claude* symlinks to a backup dir. Those files are untracked, so
+# git status and the plugin sweep both miss them. Only exact copies move, matched
+# by blob hash; an edited copy is reported and stays.
+# Usage: sweep_ecc_copies <label>. Returns 1 when a copy could not be moved.
+sweep_ecc_copies() {
+  local label="${1:?sweep_ecc_copies: label required}"
+  local list="$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
+  local backup path rel blob untracked moved=0
+  backup="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/ecc-retired-$(date +%Y%m%d%H%M%S)"
+
+  git -C "$DOTFILEDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  untracked="$(git -C "$DOTFILEDIR" ls-files --others -- claude/agents claude/commands claude/hooks)" || {
+    echo "$label [X] cannot list untracked files in $DOTFILEDIR; ECC copies not swept"
+    return 1
+  }
+  while IFS= read -r path; do
+    rel="${path#claude/}"
+    [ -f "$DOTFILEDIR/$path" ] && [ ! -L "$DOTFILEDIR/$path" ] || continue
+    awk -v r="$rel" '$2 == r { found = 1 } END { exit !found }' "$list" || continue
+    blob="$(git hash-object --no-filters "$DOTFILEDIR/$path")" || return 1
+    if ! grep -qxF "$blob $rel" "$list"; then
+      echo "$label [INFO] $path has an ECC file name but different content; left in place"
+      continue
+    fi
+    mkdir -p "$backup/$(dirname "$path")" && mv "$DOTFILEDIR/$path" "$backup/$path" || {
+      echo "$label [X] could not move $path to $backup"
+      return 1
+    }
+    moved=$((moved + 1))
+  done <<<"$untracked"
+  [ "$moved" -eq 0 ] || echo "$label [OK] Moved $moved leftover ECC files to $backup"
+}
+
+# Name the projects whose own .claude settings turn a retired plugin back on.
+# Project settings outrank user settings, so Claude Code reinstalls the plugin
+# there after every sweep. Reports only: those files belong to the project.
+# Usage: warn_retired_plugin_projects <cfg_dir> <label>
+warn_retired_plugin_projects() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  RETIRED_CLAUDE_PLUGINS_JSON="$RETIRED_CLAUDE_PLUGINS_JSON" python3 - "$1" "$2" <<'PY'
+import json, os, sys
+
+cfg, label = os.path.abspath(sys.argv[1]), sys.argv[2]
+retired = json.loads(os.environ["RETIRED_CLAUDE_PLUGINS_JSON"])
+home = os.path.expanduser("~")
+# The personal account keeps its project list beside ~/.claude, not inside it.
+state = os.path.join(home if cfg == os.path.join(home, ".claude") else cfg, ".claude.json")
+
+
+def read_object(path, key):
+    try:
+        with open(path) as fh:
+            value = json.load(fh).get(key)
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+found = []
+for project in sorted(read_object(state, "projects")):
+    for name in ("settings.json", "settings.local.json"):
+        path = os.path.join(project, ".claude", name)
+        enabled = read_object(path, "enabledPlugins")
+        plugins = [p for p in retired if enabled.get(p) is True]
+        if plugins:
+            found.append(f"{path} ({', '.join(plugins)})")
+if found:
+    print(f"{label} [WARNING] These project settings turn a retired plugin back on, so it will be reinstalled:")
+    for line in found[:10]:
+        print(f"{label}   {line}")
+    if len(found) > 10:
+        print(f"{label}   and {len(found) - 10} more")
+PY
+}
+
 # Link the dotfiles-managed Claude Code assets into one config dir.
 # Two config dirs share the same dotfiles-managed assets via symlinks:
 #   ~/.claude       personal account (default; desktop app lands here)
@@ -882,6 +958,7 @@ link_claude_config_dir() {
   seed_machine_local_file "$DOTFILEDIR"/claude/settings.json.tmpl "$cdir"/settings.json
   # Sweep before the reconcile so a retired plugin's settings key goes with it.
   sweep_retired_claude_plugins "$cdir" "[claude-links]" || true
+  warn_retired_plugin_projects "$cdir" "[claude-links]" || true
   reconcile_claude_settings_file "$DOTFILEDIR"/claude/settings.json.tmpl "$cdir"/settings.json || true
   ln -sf "$DOTFILEDIR"/claude/commands "$cdir"/commands
   ln -sf "$DOTFILEDIR"/claude/agents "$cdir"/agents
