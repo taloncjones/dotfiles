@@ -1401,10 +1401,10 @@ if jget "$CFG/settings.json" "d['permissions']['deny'] == [] and 'Bash(rm:*)' no
 else
     fail "link path drops the rm ask rule and deny floor"
 fi
-if jget "$CFG/settings.json" "'~/.claude/hooks/rm_guard.py' in [h['command'] for e in d['hooks']['PreToolUse'] if e.get('matcher') == 'Bash' for h in e['hooks']]"; then
-    pass "link path registers rm_guard.py as a PreToolUse Bash hook"
+if jget "$CFG/settings.json" "'~/.claude/hooks/rm_guard.py' not in [h['command'] for e in d['hooks']['PreToolUse'] if e.get('matcher') == 'Bash' for h in e['hooks']]"; then
+    pass "link path leaves rm_guard.py to Codex"
 else
-    fail "link path registers rm_guard.py as a PreToolUse Bash hook"
+    fail "link path leaves rm_guard.py to Codex"
 fi
 if jget "$CFG/settings.json" "d['model'] == 'fable[1m]'"; then
     pass "link path defaults to the Fable alias at 1M"

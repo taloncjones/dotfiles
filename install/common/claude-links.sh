@@ -164,7 +164,7 @@ RETIRED_ENV_OWNERS = ("ecc@ecc",)
 # isolation env keys ahead of that removal would strip ECC_DISABLED_HOOKS
 # and ECC_AGENT_DATA_HOME from a machine where ECC can still load, sending
 # its state through the wrong account. An explicit key list, not a prefix:
-# the ECC-derived git hooks still read ECC_SKIP_* and ECC_PREPUSH_AUDIT, and
+# the ECC-derived pre-commit hook still reads ECC_SKIP_*, and
 # a machine-local value of those must survive.
 RETIRED_ENV_KEYS = ("ECC_CONTEXT_MONITOR_COST_WARNINGS", "ECC_DISABLED_HOOKS", "ECC_AGENT_DATA_HOME",
                     "ECC_PLAN_CANVAS_STATE_DIR", "GATEGUARD_BASH_ROUTINE_DISABLED",

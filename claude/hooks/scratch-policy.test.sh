@@ -252,7 +252,7 @@ unset CASE_TMPDIR
 if run_hook 'not json'; then rc=0; else rc=$?; fi
 check "ignores malformed JSON" none "$rc"
 
-# --- defense in depth: rm_guard runs first and still denies (spec AC4) ---
+# --- rm_guard (Codex) still denies what the policy must not allow (spec AC4) ---
 rmg_payload() {
     printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$1" "$R"
 }
@@ -556,9 +556,9 @@ h = json.load(open("claude/settings.json.tmpl"))["hooks"]
 pr = h.get("PermissionRequest")
 want = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.claude/hooks/scratch_policy.py"}]}]
 pre = [x["command"] for e in h["PreToolUse"] if e.get("matcher") == "Bash" for x in e["hooks"]]
-want_pre = ["~/.claude/hooks/commit_guard.py", "~/.claude/hooks/no_ai_attribution_bash.py",
-            "~/.claude/hooks/push_guard.py", "~/.claude/hooks/herdr_worktree_guard.py",
-            "~/.claude/hooks/rm_guard.py", "~/.claude/hooks/shell_hint.py",
+want_pre = ["~/.claude/hooks/no_ai_attribution_bash.py",
+            "~/.claude/hooks/herdr_worktree_guard.py",
+            "~/.claude/hooks/shell_hint.py",
             "~/.claude/hooks/pr_post_guard.py",
             "~/.claude/hooks/orch_edit_guard.py", "~/.claude/hooks/planning_artifact_guard.py",
             "~/.claude/hooks/signer_guard.py"]

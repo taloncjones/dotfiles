@@ -19,10 +19,9 @@ Rule one: always edit the REPO file, never the live symlinked copy under
   sync wrapper are retired; never regenerate them.
 - [WARNING] `claude/global-instructions.md` is symlinked to `~/.claude/CLAUDE.md` and
   `~/.claude-work/CLAUDE.md` and loads in EVERY session in EVERY repo. A bad
-  edit propagates globally on the next session start. The
-  `protect_claude_md.py` hook warns (does not block) when the live
-  `~/.claude/CLAUDE.md` path is edited -- the warning means "edit
-  `claude/global-instructions.md` in the dotfiles repo instead".
+  edit propagates globally on the next session start. Edit
+  `claude/global-instructions.md` in the dotfiles repo, never the live
+  `~/.claude/CLAUDE.md` path.
 - [WARNING] House style is hook-enforced (see table below). Violations are
   blocked at write or commit time, not merely flagged in review. Emojis and AI
   attribution never pass.
@@ -57,7 +56,7 @@ updated when it changes.
 | `claude/references/`             | On-demand detail the global file points at: account routing, implementation pipeline, plans                                             | Symlinked to `~/.claude*/references`; not auto-loaded; one home per rule, named by a pointer in the global file |
 | `claude/operating-principles.md` | Model-agnostic engineering discipline (verify-before-claim, scope/safety, judgment, comms)                                                     | `@import`ed by the last line of `claude/global-instructions.md`; also symlinked into both config dirs        |
 | `codex/AGENTS.md`                | Codex global policy and runtime skill routing                                                                                                  | Edit owned policy; native plugins supply upstream guidance                                      |
-| `NOTICE`                         | Third-party attribution: retired ECC rules + pre-commit/pre-push hooks, GSD-redux-derived statusline; MIT notices                              | Add an entry (paths, upstream URL, license, copyright) whenever anything is vendored or adapted |
+| `NOTICE`                         | Third-party attribution: retired ECC rules + pre-commit hook, GSD-redux-derived statusline; MIT notices                              | Add an entry (paths, upstream URL, license, copyright) whenever anything is vendored or adapted |
 
 Jargon, defined once: "ECC" = Everything Claude Code, a retired (2026-09) third-party Claude Code plugin (github.com/affaan-m/ECC).
 "GSD" = Get Shit Done, a retired third-party tool whose statusline this repo ported (see NOTICE).
@@ -66,8 +65,8 @@ Jargon, defined once: "ECC" = Everything Claude Code, a retired (2026-09) third-
 
 | Rule                                                                 | Enforced by                                                                                                                                                                                                                        |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No emojis; use `[OK]` `[X]` `[WARNING]` `[INFO]`                     | `claude/hooks/emoji_guard.py` (file edits), `claude/hooks/commit_guard.py` + `git/hooks/commit-msg` (messages)                                                                                                                     |
-| No AI attribution anywhere                                           | `claude/hooks/commit_guard.py`, `no_ai_attribution_bash.py`, `no_ai_comments.py`, `git/hooks/commit-msg`                                                                                                                           |
+| No emojis; use `[OK]` `[X]` `[WARNING]` `[INFO]`                     | `claude/hooks/emoji_guard.py` (file edits), `git/hooks/commit-msg` (messages)                                                                                                                     |
+| No AI attribution anywhere                                           | `claude/hooks/no_ai_attribution_bash.py`, `no_ai_comments.py`, `git/hooks/commit-msg`                                                                                                                           |
 | No secrets in files                                                  | `claude/hooks/block_secrets.py`                                                                                                                                                                                                    |
 | Commit messages: no attribution, no AI co-author trailers, no emojis | `git/hooks/commit-msg` (applies to Claude, Codex, and manual commits via `core.hooksPath`) -- this is ALL it checks; the `<scope>: <summary>` format, imperative mood, and <75-char rules are review convention, not hook-enforced |
 | Markdown auto-formatted by prettier                                  | `claude/hooks/format_files.py`                                                                                                                                                                                                     |

@@ -201,68 +201,6 @@ assert_allows "allows workflow hook secret checker path" \
     claude/hooks/block_secrets.py \
     '{"tool_name":"Read","tool_input":{"file_path":"claude/hooks/block_secrets.py"}}'
 
-# push_guard.py: exit 2 (block) on history-rewriting pushes, 0 otherwise.
-assert_blocks "blocks git push --force" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}'
-assert_blocks "blocks git push -f" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -f"}}'
-assert_blocks "blocks git push --force-with-lease" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --force-with-lease"}}'
-assert_blocks "blocks trailing force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main --force"}}'
-assert_blocks "blocks bundled short force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -fu origin main"}}'
-assert_blocks "blocks quoted force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push \"--force\" origin main"}}'
-assert_blocks "blocks forced refspec" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin +main"}}'
-assert_blocks "blocks git push --mirror" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --mirror origin"}}'
-assert_blocks "blocks force push in compound command" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git fetch origin && git push --force-with-lease"}}'
-assert_blocks "blocks force push wrapped in sh -c" \
-    claude/hooks/push_guard.py \
-    "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sh -c 'git push --force'\"}}"
-assert_blocks "blocks path-qualified git force push" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"/usr/bin/git push -f origin main"}}'
-assert_blocks "blocks override hidden in unrelated env value" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"FOO=DOTFILES_ALLOW_FORCE_PUSH=1 git push origin main --force"}}'
-assert_allows "allows plain git push" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -u origin main"}}'
-assert_allows "allows force flag in non-push segment" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main && rm -f /tmp/x"}}'
-assert_allows "allows force flag in newline-separated segment" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main\nrm -f /tmp/x"}}'
-assert_allows "allows non-push git command with -f" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git checkout push-fix -f"}}'
-assert_allows "allows force mention in commit message" \
-    claude/hooks/push_guard.py \
-    "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git commit -m 'never push --force to main'\"}}"
-assert_allows "allows non-git command" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"rsync --force a b"}}'
-assert_allows "allows non-Bash tool" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Write","tool_input":{"file_path":"notes.md"}}'
-assert_allows "allows override prefix after user confirmation" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"DOTFILES_ALLOW_FORCE_PUSH=1 git push --force-with-lease"}}'
-
 # herdr_worktree_guard.py: exit 2 (block) on `herdr worktree create` lacking
 # --cwd, 0 otherwise. `worktree open` is out of scope and never blocked.
 HWG=claude/hooks/herdr_worktree_guard.py
@@ -399,7 +337,7 @@ else
 fi
 
 # Static registration: the template's PreToolUse Bash group must list the
-# guards in this exact order (the new guard last, after push_guard).
+# guards in this exact order (signer_guard last).
 # Independent of live machine state; the live drift check below is derived
 # from the template and covers reconciled machines.
 if python3 - <<'PY'
@@ -409,11 +347,8 @@ import sys
 tmpl = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 cmds = [h["command"] for e in tmpl if e.get("matcher") == "Bash" for h in e["hooks"]]
 want = [
-    "~/.claude/hooks/commit_guard.py",
     "~/.claude/hooks/no_ai_attribution_bash.py",
-    "~/.claude/hooks/push_guard.py",
     "~/.claude/hooks/herdr_worktree_guard.py",
-    "~/.claude/hooks/rm_guard.py",
     "~/.claude/hooks/shell_hint.py",
     "~/.claude/hooks/pr_post_guard.py",
     "~/.claude/hooks/orch_edit_guard.py",
@@ -457,22 +392,21 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Static registration: the Edit|Write PreToolUse group is the warn-only
-# CLAUDE.md guard followed by the orchestrator edit guard, nothing else.
+# Static registration: the Edit|Write PreToolUse group is the orchestrator
+# edit guard, nothing else.
 if python3 - <<'PY'
 import json
 import sys
 
 tmpl = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 cmds = [h["command"] for e in tmpl if e.get("matcher") == "Edit|Write" for h in e["hooks"]]
-sys.exit(0 if cmds == ["~/.claude/hooks/protect_claude_md.py",
-                        "~/.claude/hooks/orch_edit_guard.py"] else 1)
+sys.exit(0 if cmds == ["~/.claude/hooks/orch_edit_guard.py"] else 1)
 PY
 then
-    printf 'PASS  template: Edit|Write PreToolUse group pins protect_claude_md then orch_edit_guard\n'
+    printf 'PASS  template: Edit|Write PreToolUse group is orch_edit_guard only\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  template: Edit|Write PreToolUse group pins protect_claude_md then orch_edit_guard\n' >&2
+    printf 'FAIL  template: Edit|Write PreToolUse group is orch_edit_guard only\n' >&2
     FAIL=$((FAIL + 1))
 fi
 
@@ -495,9 +429,9 @@ else
 fi
 
 # Permissions floor: the template must not ask (or allow) for rm, so auto
-# mode's classifier decides scratch cleanup; must keep the force-push and
-# Jira-create ask rules; and must deny the literal root / home / .git
-# removal shapes, which block in every mode. Static: independent of live
+# mode's classifier and the built-in critical-path check decide removals; must
+# keep the mirror-push and Jira-create ask rules; and must not pre-approve
+# writes that would skip the classifier. Static: independent of live
 # machine state (the live drift check below covers reconciled machines).
 if python3 - <<'PY'
 import json
@@ -519,19 +453,16 @@ import sys
 
 p = json.load(open("claude/settings.json.tmpl"))["permissions"]
 want = [
-    "Bash(git push --force:*)",
-    "Bash(git push -f:*)",
-    "Bash(git push --force-with-lease:*)",
     "Bash(git push --mirror:*)",
     "mcp__plugin_atlassian_atlassian__createJiraIssue",
 ]
 sys.exit(0 if p["ask"] == want else 1)
 PY
 then
-    printf 'PASS  permissions: template ask list is exactly force-push plus Jira create\n'
+    printf 'PASS  permissions: template ask list is exactly mirror push plus Jira create\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  permissions: template ask list is exactly force-push plus Jira create\n' >&2
+    printf 'FAIL  permissions: template ask list is exactly mirror push plus Jira create\n' >&2
     FAIL=$((FAIL + 1))
 fi
 if python3 - <<'PY'
@@ -542,12 +473,50 @@ p = json.load(open("claude/settings.json.tmpl"))["permissions"]
 sys.exit(0 if p["deny"] == [] else 1)
 PY
 then
-    printf 'PASS  permissions: template deny floor is empty (rm_guard.py replaces it)\n'
+    printf 'PASS  permissions: template deny floor is empty\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  permissions: template deny floor is empty (rm_guard.py replaces it)\n' >&2
+    printf 'FAIL  permissions: template deny floor is empty\n' >&2
     FAIL=$((FAIL + 1))
 fi
+
+if python3 - <<'PY'
+import json
+import sys
+
+d = json.load(open("claude/settings.json.tmpl"))
+allow = d["permissions"]["allow"]
+writes = ("git push", "git checkout", "git branch:", "git stash:", "git worktree:", "git remote:",
+          "find:", "gh api", "gh pr:", "gh pr merge", "gh pr comment", "gh pr ready", "gh repo:",
+          "gh run:", "gh issue:", "gh workflow:", "gh workflow run")
+bad = [r for r in allow if r.startswith(tuple("Bash(" + w for w in writes))]
+auto = d["autoMode"]
+ok = not bad and list(auto) == ["allow"] and auto["allow"][0] == "$defaults" and len(auto["allow"]) == 2
+sys.exit(0 if ok else 1)
+PY
+then
+    printf 'PASS  permissions: template leaves git and gh writes to the classifier, with $defaults kept\n'
+    PASS=$((PASS + 1))
+else
+    printf 'FAIL  permissions: template leaves git and gh writes to the classifier, with $defaults kept\n' >&2
+    FAIL=$((FAIL + 1))
+fi
+
+# On exit 2 only stderr reaches the model.
+assert_reason_on_stderr() {
+    printf '%s' "$3" | "$2" >/dev/null 2>/tmp/claude-hook-test.err || true
+    if grep -q '^Blocked: ' /tmp/claude-hook-test.err; then
+        printf 'PASS  %s\n' "$1"
+        PASS=$((PASS + 1))
+    else
+        printf 'FAIL  %s\n' "$1" >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
+assert_reason_on_stderr "emoji guard explains the block on stderr" claude/hooks/emoji_guard.py \
+    "$(printf '%b' '{"tool_name":"Write","tool_input":{"file_path":"src/app.py","content":"\360\237\230\200"}}')"
+assert_reason_on_stderr "comment guard explains the block on stderr" claude/hooks/no_ai_comments.py \
+    "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"src/app.py\",\"content\":\"# Generated by ${ATTRIBUTION_SUBJECT}\"}}"
 
 # rm_guard.py: runs the real hook (not a rule-model simulation) against the
 # catastrophic shapes a literal deny-floor pattern cannot express (finding
@@ -1837,11 +1806,8 @@ pre = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 ours = [e for e in pre if e.get("matcher") == "Bash|Edit|Write"]
 bash = [h["command"] for e in pre if e.get("matcher") == "Bash" for h in e["hooks"]]
 want_bash = [
-    "~/.claude/hooks/commit_guard.py",
     "~/.claude/hooks/no_ai_attribution_bash.py",
-    "~/.claude/hooks/push_guard.py",
     "~/.claude/hooks/herdr_worktree_guard.py",
-    "~/.claude/hooks/rm_guard.py",
     "~/.claude/hooks/shell_hint.py",
     "~/.claude/hooks/pr_post_guard.py",
     "~/.claude/hooks/orch_edit_guard.py",

@@ -351,7 +351,7 @@ On a real machine, first prove the wiring on the live repo (read-only):
 this container hooksPath was unset (cloud bootstrap does not install the git
 layer) -- which is exactly why the demo sets it explicitly in the clone.
 Static shape checks live in `git/hooks/post-checkout.test.sh`; the
-`pre-commit`/`pre-push` hooks (derived from the retired ECC) in the same dir
+`pre-commit` hook (derived from the retired ECC) in the same dir
 have their own behavioral suites (see dotfiles-validation-and-qa).
 
 ## When NOT to use this skill

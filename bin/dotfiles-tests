@@ -89,7 +89,6 @@ sh git/hooks/commit-msg.test.sh
 sh git/hooks/post-checkout.test.sh
 sh git/hooks/post-checkout-runtime.test.sh
 sh git/hooks/pre-commit.test.sh
-sh git/hooks/pre-push.test.sh
 sh git/hooks/public-safety.test.sh
 bash claude/skills/lib/test_work_state.sh
 sh claude/skills/lib/workflow-context.test.sh

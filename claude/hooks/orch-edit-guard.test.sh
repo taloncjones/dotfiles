@@ -2040,7 +2040,7 @@ pre = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 def cmds(matcher):
     return [h["command"] for e in pre if e.get("matcher") == matcher for h in e["hooks"]]
 ok = cmds("Bash")[-3:] == ["~/.claude/hooks/orch_edit_guard.py", "~/.claude/hooks/planning_artifact_guard.py", "~/.claude/hooks/signer_guard.py"] \
-    and cmds("Edit|Write") == ["~/.claude/hooks/protect_claude_md.py", "~/.claude/hooks/orch_edit_guard.py"] \
+    and cmds("Edit|Write") == ["~/.claude/hooks/orch_edit_guard.py"] \
     and sum(c == "~/.claude/hooks/orch_edit_guard.py" for m in ("Bash", "Edit|Write") for c in cmds(m)) == 2
 sys.exit(0 if ok else 1)
 PY

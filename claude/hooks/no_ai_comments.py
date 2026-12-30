@@ -82,13 +82,13 @@ def main():
         # Check new_string (Edit tool)
         new_string = tool_input.get("new_string", "")
         if new_string and COMBINED_PATTERN.search(new_string):
-            print("Blocked: Tool attribution comments not allowed in code.")
+            print("Blocked: Tool attribution comments not allowed in code.", file=sys.stderr)
             sys.exit(2)
 
         # Check content (Write tool)
         content = tool_input.get("content", "")
         if content and COMBINED_PATTERN.search(content):
-            print("Blocked: Tool attribution comments not allowed in code.")
+            print("Blocked: Tool attribution comments not allowed in code.", file=sys.stderr)
             sys.exit(2)
 
         sys.exit(0)

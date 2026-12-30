@@ -8,14 +8,15 @@ expand `~`/`$HOME`, never resolve a path relative to cwd, and cannot express
 therefore misses `rm -rf /*`, `rm -rf ~/*`, `rm -rf $HOME/*`, `rm -rf .git/*`,
 `rm -rf /etc`, compound commands (`cd / && rm -rf *`), shell-wrapped commands
 (`sh -c 'rm -rf /*'`), brace-expanded targets (`rm -rf /{,bin}`), and variable
-targets (`rm -rf "$X"`) -- see push_guard.py's docstring for the same class of
-problem with git push. This hook resolves what a literal rule cannot: it
+targets (`rm -rf "$X"`). This hook resolves what a literal rule cannot: it
 splits compound commands, skips leading shell keywords (`do`, `then`, `{`, `!`),
 unwraps shell/env/nice-style wrappers, shlex-parses
 each `rm`/`rmdir` invocation, brace-expands and normalizes every target, and
-denies the shapes that are actually catastrophic. A permissionDecision "ask"
-could be auto-approved in auto permission mode, so the hook denies (exit 2)
-instead.
+denies the shapes that are actually catastrophic (exit 2).
+
+Registered for Codex only. Claude Code sends critical-path removals to its own
+built-in check, so the Claude template no longer runs this hook; other Claude
+guards still import its parser.
 
 Scope: this hook only recognizes `rm` and `rmdir` invocations (including
 inside `sh -c`/`bash -c`/`zsh -c` wrappers). A command substitution body is
@@ -31,7 +32,7 @@ expanded unquoted as an argument or `for` list).
 A warning is printed as PreToolUse `additionalContext` JSON on stdout with exit
 0; it never blocks, and a denial never prints to stdout.
 
-Runs before Claude and Codex shell tool calls. Fails open on any exception,
+Runs before Codex shell tool calls. Fails open on any exception,
 and on any segment that contains no `rm`/`rmdir` token.
 """
 

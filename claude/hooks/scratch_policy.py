@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PermissionRequest hook: allow scratch-only rm/rmdir by policy.
 
-Fires only when a Bash permission prompt would otherwise be shown (after
-rm_guard.py has passed the command and, in auto mode, after the classifier
+Fires only when a Bash permission prompt would otherwise be shown (in auto
+mode, after the classifier
 declined to decide). Prints an allow decision when EVERY segment of the
 command is a plain `rm`/`rmdir` invocation and EVERY target canonicalizes
 strictly under a throwaway root: the session scratchpad (payload

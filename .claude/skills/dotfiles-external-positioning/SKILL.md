@@ -82,7 +82,7 @@ itself and `.pub` keys.
 - License: MIT, `LICENSE` (Copyright (c) 2026 Talon Jones).
 - Third-party notices: `NOTICE`. It currently lists exactly two upstreams:
   1. The retired ECC -- `claude/rules/` (curated vendored subset) and the
-     adapted `git/hooks/pre-commit` + `git/hooks/pre-push`.
+     adapted `git/hooks/pre-commit`.
   2. GSD redux fork -- `claude/statusline.js` (ported statusline render).
 
 When vendoring or deriving from any upstream, in the same PR:
@@ -102,7 +102,7 @@ When vendoring or deriving from any upstream, in the same PR:
 
 | Upstream                                             | Pinned source                                                                                                                                    | Trust posture                                                                                                                                                                                   | Repo integration                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ECC v2 (Everything Claude Code) -- RETIRED (2026-09) | was `https://github.com/affaan-m/ECC.git` (plugin id `ecc@ecc`; the `ECC_REPO_URL` var and `ecc-install`/`ecc-sync-rules` functions are removed) | Was trusted-but-verified while installed: reproducible vendoring, plugin installed from a pinned git URL. Fully retired: no plugin, no vendored rules, `ecc-uninstall` sweeps leftovers.        | `git/hooks/pre-commit`/`pre-push` remain as tracked, adapted-and-diverged code (NOTICE-listed); everything else is gone                              |
+| ECC v2 (Everything Claude Code) -- RETIRED (2026-09) | was `https://github.com/affaan-m/ECC.git` (plugin id `ecc@ecc`; the `ECC_REPO_URL` var and `ecc-install`/`ecc-sync-rules` functions are removed) | Was trusted-but-verified while installed: reproducible vendoring, plugin installed from a pinned git URL. Fully retired: no plugin, no vendored rules, `ecc-uninstall` sweeps leftovers.        | `git/hooks/pre-commit` remains as tracked, adapted-and-diverged code (NOTICE-listed); everything else is gone                              |
 | Superpowers -- RETIRED (2026-09)                     | was `https://github.com/anthropics/claude-plugins-official.git` (official marketplace, plugin id `superpowers@claude-plugins-official`)          | Was trusted (Anthropic-official) while installed. Fully retired: no plugin remains; `superpowers-uninstall` sweeps leftovers.                                                                   | `claude/skills/brainstorming/`, `writing-specs/`, `writing-plans/` are tracked, adapted-and-diverged code (NOTICE-listed); the plugin itself is gone |
 | GSD original (`get-shit-done-cc` npm)                | none -- COMPROMISED                                                                                                                              | HOSTILE. Token rug-pull with retained npm publish access. Never reinstall. `gsd-uninstall` purges the package, its npx caches, and all leftover state (retirement completed at commit 9ad4dc8). | Nothing remains installed                                                                                                                            |
 | GSD redux fork                                       | npm `@opengsd/get-shit-done-redux`; repo `https://github.com/open-gsd/gsd-core` per `NOTICE` (formerly `get-shit-done-redux`)                    | Retired (install path removed 2026-07-10); the package is referenced only by `gsd-uninstall`'s official-uninstaller call. Only the ported statusline survives, as tracked code.                 | `claude/statusline.js`, NOTICE-listed                                                                                                                |
@@ -201,16 +201,16 @@ Volatile items and their one-line re-verification commands:
 | Tracked key files = exactly `ssh/keys/id_ed25519_personal.pub`                                       | `git ls-files ssh/keys`                                      |
 | public-safety suite is 3 assertions (todo.md, owner home prefix, secret regexes)                     | `cat git/hooks/public-safety.test.sh`                        |
 | dotfiles-tests runs all suites incl. public-safety                                                   | `bin/dotfiles-tests --list`                                  |
-| NOTICE lists retired ECC (pre-commit/pre-push; rules entry historical) and GSD redux (statusline.js) | `cat NOTICE`                                                 |
+| NOTICE lists retired ECC (pre-commit; rules entry historical) and GSD redux (statusline.js) | `cat NOTICE`                                                 |
 | Fable5.md/Opus4.md gitignored                                                                        | `cat claude/.gitignore`                                      |
 | ECC pinned URL removed (retired)                                                                     | `! grep -q 'ECC_REPO_URL' zsh/functions.zsh`                 |
 | Cloud plugin/marketplace pins                                                                        | `cat .claude/settings.json`                                  |
 | GSD redux repo name (NOTICE says gsd-core)                                                           | `grep -n 'open-gsd' NOTICE`                                  |
-| pre-commit bypass vars, named for the retired ECC (`ECC_SKIP_GIT_HOOKS`, `ECC_SKIP_PRECOMMIT`)       | `grep -n 'ECC_SKIP' git/hooks/pre-commit git/hooks/pre-push` |
+| pre-commit bypass vars, named for the retired ECC (`ECC_SKIP_GIT_HOOKS`, `ECC_SKIP_PRECOMMIT`)       | `grep -n 'ECC_SKIP' git/hooks/pre-commit` |
 | Cloud disables commit signing                                                                        | `grep -n 'gpgsign' bootstrap-cloud.sh`                       |
 | CI runs suites on push to main + PRs                                                                 | `head -20 .github/workflows/tests.yml`                       |
 | Commit hashes cited (52f807d, 5b799dd, 9ad4dc8, 2304015, 722c653, f91d7d2, e140ab3, c0a9072)         | `git show --stat <hash>`                                     |
 
 Standing open items relevant here: private overlay repo (candidate, unbuilt);
 machine-path installer trusting CLI output instead of
-`installed_plugins.json`; no automated employer-name scan; ECC retired 2026-09 (pre-commit/pre-push are now the only surviving ECC-derived pieces); cloud has no work-account story.
+`installed_plugins.json`; no automated employer-name scan; ECC retired 2026-09 (pre-commit is now the only surviving ECC-derived hook); cloud has no work-account story.
