@@ -34,10 +34,12 @@ to these.
 - Use the branch the session assigns, otherwise `<user>/<topic-slug>`.
 - PRs target main, squash merge, with a description and test plan.
 - On pushed branches, fix forward with new commits. No amend, no force-push.
-- Merging needs a fresh go from Talon with the final state visible. Green CI
-  and a clean review mean "ready to merge", not approval.
-- One approval covers one action. Every PR comment, ticket, or message to
-  other people needs its own go.
+- Merging needs a fresh go from Talon with the final state visible, unless
+  Talon gave this project a standing permission to merge. Then merge only when
+  every check and review it names has passed on the current head.
+- Outside such a permission, green CI and a clean review mean "ready to
+  merge", not approval, and one approval covers one action.
+- Every PR comment, ticket, or message to other people needs its own go.
 
 ## Verification
 
