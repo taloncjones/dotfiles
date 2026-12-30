@@ -202,8 +202,11 @@ of the cloud saga). The platform installs declared plugins natively pre-launch
 from the cloned repo.
 
 **Option 2** -- paste into the environment's Setup script field (verbatim from
-`CLAUDE.md` and the `bootstrap-cloud.sh` header; repo is public, no GitHub
-grant needed):
+the `bootstrap-cloud.sh` header; repo is public, no GitHub grant needed).
+[WARNING] Not on an environment shared by other repositories or project
+threads: use the short-rules Setup script in the root `CLAUDE.md` ("Cloud
+sessions") there.
+
 
 ```bash
 git clone https://github.com/taloncjones/dotfiles "$HOME/dotfiles" 2>/dev/null || git -C "$HOME/dotfiles" pull

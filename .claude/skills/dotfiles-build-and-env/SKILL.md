@@ -175,6 +175,10 @@ restores the Claude layer:
    "$HOME/dotfiles/bootstrap-cloud.sh"
    ```
 
+   [WARNING] Not on an environment shared by other repositories or project
+   threads: use the short-rules Setup script in the root `CLAUDE.md` ("Cloud
+   sessions") there.
+
    Checkpoint: `[bootstrap-cloud] OK: installed <id>` per plugin, then
    `[bootstrap-cloud] Done.` A `!! FAILED` line names the exact recovery
    command. Retries are backoff-capped at 15s so the worst case stays under

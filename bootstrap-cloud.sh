@@ -33,6 +33,10 @@
 #     session. Kept as an idempotent self-heal for snapshot/cache expiry; it is
 #     NOT a substitute for the Setup-script placement above.
 #
+# Not for an environment shared by other repositories or project threads: this
+# installs the Mac's hooks, permissions and model choice into every session. Use
+# the short-rules Setup script in CLAUDE.md ("Cloud sessions") there.
+#
 # Custom base images are not supported by claude.ai/code; the Setup-script
 # snapshot is the sanctioned equivalent of a pre-baked image.
 #

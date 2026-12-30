@@ -32,14 +32,26 @@ declared or installed in a cloud session any more (Superpowers is retired,
 `startup|resume`) runs `bootstrap-cloud.sh` to symlink the `~/.claude` assets,
 reconcile `settings.json` from the template, and set the personal git author.
 
-Optional belt-and-suspenders (e.g. to pre-snapshot the install): paste this
-into the cloud environment's **Setup script** field — pre-launch and
-filesystem-snapshotted; the repo is public, so no GitHub grant is needed:
+Project threads run no repo hooks, so that bootstrap never happens there. They
+get the short rules in `claude/cloud-instructions.md` instead, from this
+**Setup script** on the cloud environment (runs before launch; the result is
+cached for about two days, so a rule edit on `main` can take that long to
+arrive):
 
 ```bash
-git clone https://github.com/taloncjones/dotfiles "$HOME/dotfiles" 2>/dev/null || git -C "$HOME/dotfiles" pull
-"$HOME/dotfiles/bootstrap-cloud.sh"
+#!/bin/bash
+# Personal rules for cloud sessions: claude/cloud-instructions.md in taloncjones/dotfiles
+mkdir -p ~/.claude
+curl -fsSL --retry 3 --max-time 30 -o ~/.claude/CLAUDE.md.tmp \
+  https://raw.githubusercontent.com/taloncjones/dotfiles/main/claude/cloud-instructions.md \
+  && mv ~/.claude/CLAUDE.md.tmp ~/.claude/CLAUDE.md || true
 ```
+
+Do not use `bootstrap-cloud.sh` as the Setup script of a shared environment: it
+puts the Mac's hooks, permissions and model choice into every repository's
+sessions, and the global instructions point at herdr and Codex, which are not
+there. Keep `cloud-instructions.md` self-contained, and update it when a rule
+it condenses changes in `global-instructions.md` or `operating-principles.md`.
 
 Custom base images are unsupported; the snapshot is the equivalent.
 

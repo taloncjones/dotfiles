@@ -33,6 +33,11 @@ assert "workflow bootstrap no longer installs Superpowers" \
 assert "cloud bootstrap installs no plugin" \
     sh -c "! rg -q 'ensure_plugin' bootstrap-cloud.sh && rg -q -- '--no-plugins' bootstrap-cloud.sh"
 
+assert "cloud instructions stand alone without the machine install" \
+    sh -c "test -s claude/cloud-instructions.md && ! rg -q -i '~/\\.claude|~/Git|^@|herdr|codex' claude/cloud-instructions.md"
+assert "cloud setup script fetches the tracked cloud instructions" \
+    rg -q -F 'raw.githubusercontent.com/taloncjones/dotfiles/main/claude/cloud-instructions.md' CLAUDE.md
+
 assert "ssh config includes config_cloudflared between config_local and config_personal" \
     awk '/^Include ~\/.ssh\/config_local$/{a=NR} /^Include ~\/.ssh\/config_cloudflared$/{b=NR} /^Include ~\/.ssh\/config_personal$/{c=NR} END{exit !(a && b && c && a<b && b<c)}' ssh/configs/config
 assert "cloudflared ssh template carries the access ProxyCommand" \
