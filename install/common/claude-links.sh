@@ -78,6 +78,9 @@ seed_machine_local_file() {
 #     unioned with live state winning on conflict, so nothing an installer
 #     wrote is lost;
 #   - retired plugins (RETIRED_CLAUDE_PLUGINS_JSON) are pinned off while still registered and dropped once gone, their marketplaces dropped, and their env keys (RETIRED_ENV_KEYS) swept;
+#   - autoMode keeps every machine-local rule; only the entries this repo manages
+#     (AUTO_MODE_MANAGED_PREFIXES) are replaced, or dropped once the template
+#     stops carrying them;
 #   - keys the template does not define are preserved as-is;
 #   - exception: <config-dir>/settings.override.json (machine-local, owner-made)
 #     may set `model` for that config dir; no other key is honoured.
@@ -230,6 +233,23 @@ else:
         if key not in tmpl.get("env", {}):
             env.pop(key, None)
 result["env"] = env
+
+# autoMode holds the owner's own classifier rules (environment, soft_deny, ...),
+# so merge into it. Managed entries are matched by prefix: a reworded or
+# removed template entry must not leave the old one behind.
+AUTO_MODE_MANAGED_PREFIXES = ("Herdr director PR work:",)
+
+def auto_mode_managed(rule):
+    return isinstance(rule, str) and rule.startswith(AUTO_MODE_MANAGED_PREFIXES)
+
+local_auto = dest.get("autoMode")
+if isinstance(local_auto, dict):
+    tmpl_auto = tmpl.get("autoMode", {})
+    auto = {**tmpl_auto, **local_auto}
+    if isinstance(local_auto.get("allow"), list):
+        auto["allow"] = [r for r in local_auto["allow"] if not auto_mode_managed(r)]
+        auto["allow"] += [r for r in tmpl_auto.get("allow", []) if auto_mode_managed(r)]
+    result["autoMode"] = auto
 
 # Preserve any platform/installer keys the template does not define.
 for key, value in dest.items():

@@ -45,6 +45,46 @@ sys.exit(0 if ($2) else 1)
 " "$1"
 }
 
+# --- autoMode merge (tracked template) ---
+AM_TMPL="$DOTFILEDIR/claude/settings.json.tmpl"
+AM_DEST="$TMP/automode.json"
+cat >"$AM_DEST" <<'JSON'
+{"autoMode": {
+  "environment": ["$defaults", "local environment"],
+  "soft_deny": ["$defaults", "local soft deny"],
+  "hard_deny": ["$defaults", "local hard deny"],
+  "allow": ["$defaults", "local allow", "Herdr director PR work: old wording"]
+}}
+JSON
+reconcile_claude_settings_file "$AM_TMPL" "$AM_DEST" "[test]" >/dev/null 2>&1
+reconcile_claude_settings_file "$AM_TMPL" "$AM_DEST" "[test]" >/dev/null 2>&1
+if jget "$AM_DEST" "d['autoMode']['environment'] == ['\$defaults', 'local environment'] and d['autoMode']['soft_deny'] == ['\$defaults', 'local soft deny'] and d['autoMode']['hard_deny'] == ['\$defaults', 'local hard deny']"; then
+    pass "autoMode keeps local environment, soft_deny and hard_deny"
+else
+    fail "autoMode keeps local environment, soft_deny and hard_deny"
+fi
+if jget "$AM_DEST" "d['autoMode']['allow'][:2] == ['\$defaults', 'local allow'] and len(d['autoMode']['allow']) == 3 and 'old wording' not in d['autoMode']['allow'][2]"; then
+    pass "autoMode replaces only the managed allow entry"
+else
+    fail "autoMode replaces only the managed allow entry"
+fi
+
+echo '{"autoMode": {"environment": ["local environment"]}}' >"$AM_DEST"
+reconcile_claude_settings_file "$AM_TMPL" "$AM_DEST" "[test]" >/dev/null 2>&1
+if jget "$AM_DEST" "d['autoMode']['environment'] == ['local environment'] and d['autoMode']['allow'][0] == '\$defaults' and len(d['autoMode']['allow']) == 2"; then
+    pass "autoMode without a local allow list gets the template one"
+else
+    fail "autoMode without a local allow list gets the template one"
+fi
+
+echo '{}' >"$TMP/automode-none.tmpl"
+reconcile_claude_settings_file "$TMP/automode-none.tmpl" "$AM_DEST" "[test]" >/dev/null 2>&1
+if jget "$AM_DEST" "d['autoMode'] == {'environment': ['local environment'], 'allow': ['\$defaults']}"; then
+    pass "autoMode drops the managed entry once the template does"
+else
+    fail "autoMode drops the managed entry once the template does"
+fi
+
 # --- reconcile_claude_settings_file unit cases (synthetic template) ---
 TMPL="$TMP/tmpl.json"
 cat >"$TMPL" <<'EOF'
