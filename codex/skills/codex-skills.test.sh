@@ -155,8 +155,8 @@ assert "Codex AGENTS defines default skill routing" \
     rg -q '## Default Skill Routing' codex/AGENTS.md
 assert "Codex AGENTS no longer routes to retired ECC skills" \
     sh -c "! rg -q 'ecc:' codex/AGENTS.md"
-assert "Codex AGENTS keeps project-specific product names out of global defaults" \
-    sh -c "! rg -q 'Peru BESS|TimescaleDB|edge/cloud/simulator|dashboard/UI' codex/AGENTS.md claude/global-instructions.md"
+assert "global defaults carry no ticket key except the PROJ placeholder" \
+    sh -c "! rg -oNI '\b[A-Z]{2,}-[0-9]+\b' codex/AGENTS.md claude/global-instructions.md | rg -qv '^(PROJ|SHA|UTF)-'"
 
 project_skill_bridge_is_complete() {
     [ -L .agents/skills ] || return 1

@@ -157,7 +157,7 @@ function readGitInfo(dir) {
     // Repo-root name, stable across the main checkout and every linked
     // worktree: the common dir is "<repo-root>/.git", so its parent's basename
     // is the repo name. Without this the segment would show the worktree's own
-    // directory (e.g. "rw-bess-BESS-1704-..."), which duplicates the branch and
+    // directory (e.g. "myapp-PROJ-123-..."), which duplicates the branch and
     // pushes the context meter off-screen. Fall back to the cwd basename for
     // non-standard layouts (custom git dir, bare repo) where the assumption
     // does not hold.
@@ -274,7 +274,7 @@ function recordContext(data, env, nowMs) {
 /**
  * Build the directory segment, suffixed with git branch/worktree info. Inside a
  * git repo the label is the repo-root name, not the cwd basename, so a linked
- * worktree reads 'rw-bess  ⑂ talon/BESS-1704/...' instead of repeating the
+ * worktree reads 'myapp  ⑂ user/PROJ-123/...' instead of repeating the
  * worktree's own long directory name. Outside git it falls back to the cwd
  * basename, e.g. 'Downloads'.
  */
