@@ -157,13 +157,17 @@ class LazyModule:
 
     With bytecode writes off, importing herdr_orch_core compiles all of it on
     every call, and a call that names no write target never uses it. A failed
-    import raises at the point of use, inside decide()."""
+    import exits 1 with a message: the call goes through, but the outage shows."""
 
     def __init__(self, name):
         self._name = name
 
     def __getattr__(self, attr):
-        return getattr(importlib.import_module(self._name), attr)
+        try:
+            module = importlib.import_module(self._name)
+        except Exception as exc:  # noqa: BLE001 -- any failure means the guard is down
+            raise SystemExit(f"orch_edit_guard: cannot load {self._name}: {exc!r}") from exc
+        return getattr(module, attr)
 
 
 bindings = LazyModule("herdr_bindings")

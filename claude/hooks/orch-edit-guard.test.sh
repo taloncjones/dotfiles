@@ -329,10 +329,22 @@ if import_trace "echo x > $R/tracked.txt" "" && ! grep -q 'herdr_\|rm_guard\|wor
 else
     printf 'FAIL  AC1 no HERDR_ENV: exits before importing any sibling module\n' >&2; FAIL=$((FAIL + 1))
 fi
-if import_trace "git status" 1 && grep -q 'rm_guard' "$FIX/imports" && ! grep -q 'herdr_orch_core' "$FIX/imports"; then
+# importtime omits a module loaded through importlib, so look for what the core imports.
+if import_trace "git status" 1 && grep -q 'rm_guard' "$FIX/imports" && ! grep -q 'agent_runtime\|herdr_coordination' "$FIX/imports"; then
     printf 'PASS  AC1 owner read-only command never loads the orchestrator core\n'; PASS=$((PASS + 1))
 else
     printf 'FAIL  AC1 owner read-only command never loads the orchestrator core\n' >&2; FAIL=$((FAIL + 1))
+fi
+
+cp -R "$FIX/hooks" "$FIX/hooks-broken"
+printf '<<<<<<< conflict\n' > "$FIX/hooks-broken/herdr_orch_core.py"
+rc=0
+printf '%s' "$(payload Edit "$SID_A" "$R/tracked.txt" "$R")" | env HOME="$H" TMPDIR="$T" CLAUDE_CONFIG_DIR="$CFG" HERDR_ENV=1 \
+    python3 "$FIX/hooks-broken/orch_edit_guard.py" 2>"$FIX/broken.err" >/dev/null || rc=$?
+if [ "$rc" = 1 ] && grep -q 'orch_edit_guard: cannot load .*herdr_orch_core.py' "$FIX/broken.err"; then
+    printf 'PASS  AC1 a core that cannot be imported is reported, not hidden\n'; PASS=$((PASS + 1))
+else
+    printf 'FAIL  AC1 a core that cannot be imported is reported, not hidden (rc=%s)\n' "$rc" >&2; FAIL=$((FAIL + 1))
 fi
 
 # --- AC2: owner denied on guarded Edit/Write targets --------------------
