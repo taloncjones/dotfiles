@@ -1148,6 +1148,38 @@ def _brief_ship_values(rd, record, ns, head, blocks, config):
             "ship_report": str(rd / "tasks" / f"{task_id}.ship.md")}
 
 
+EARLY_PUSH_MODES = ("auto", "draft", "push", "off")
+
+
+def _brief_early_push(record, ns, repo_root, blocks, config):
+    """The implement brief's early-push section, or "" when the work stays local.
+
+    Off by default outside personal repositories, and once a PR number is
+    recorded: from there the ship step owns every push."""
+    ship = config.get("ship")
+    ship = ship if isinstance(ship, dict) else {}
+    mode = ship.get("early")
+    _require(mode is None or mode in EARLY_PUSH_MODES,
+             f"config ship.early must be one of {', '.join(EARLY_PUSH_MODES)}")
+    if record.get("pr_number") is not None or ship.get("push", True) is not True:
+        return ""
+    if mode is None:
+        owner = merge_authority(ns.repo_slug, repo_root, ns.runtime, ns.personal)["authority"]
+        mode = "auto" if owner == "director" else "off"
+    branch, base = record["branch"], record["base_ref"].removeprefix("origin/")
+    remote = _git(record["worktree"], "config", "--get", "remote.origin.url")
+    if mode == "off" or not remote or branch == base:
+        return ""
+    owner_repo = github_owner_repo(remote)
+    values = {"branch-arg": shlex.quote(branch), "branch-refspec": shlex.quote(f"{branch}:{branch}"),
+              "base-branch": shlex.quote(base), "early-pr-step": ""}
+    if mode != "push" and ship.get("pr", True) is True and owner_repo is not None:
+        values["pr_repo"] = "/".join(owner_repo)
+        names = ("early-pr-auto", "early-pr-draft") if mode == "auto" else ("early-pr-draft",)
+        values["early-pr-step"] = "\n".join(_brief_fill(blocks[name], values) for name in names)
+    return _brief_fill(blocks["early-push"], values).rstrip("\n")
+
+
 def _brief_full_suite_step(worktree, base_ref, head) -> str:
     """The close step that runs the repo's full suite, from the dev-flow file at the
     merge base; empty without the file. An invalid file refuses the brief."""
@@ -1186,6 +1218,8 @@ def render_brief(rd, record, ns, repo_root):
         needed += (BRIEF_MOCK_BLOCKS[ns.phase],)
     if ns.phase == "plan":
         needed += ("mocks-plan",)
+    if ns.phase == "implement":
+        needed += ("early-push", "early-pr-auto", "early-pr-draft")
     if ns.phase == "ship":
         needed += ("ship-tier-full", "ship-tier-auto", "ship-tier-delta")
     missing = [name for name in needed if name not in blocks]
@@ -1257,6 +1291,11 @@ def render_brief(rd, record, ns, repo_root):
         names.insert(names.index("artifacts") + 1, BRIEF_MOCK_BLOCKS[ns.phase])
     if ns.phase == "plan" and BRIEF_MOCK_PLAN_MARK in focus:
         names.insert(names.index("plan-produce") + 1, "mocks-plan")
+    if ns.phase == "implement":
+        early = _brief_early_push(record, ns, repo_root, blocks, config)
+        if early:
+            blocks["early-push"] = early
+            names.insert(names.index("ground-rules") + 1, "early-push")
     text = "\n\n".join(_brief_fill(blocks[name], values).rstrip("\n") if ns.phase == "lead"
                         else _brief_fill(blocks[name], values) for name in names)
     exempt = BRIEF_WORKER_FIELDS if ns.phase == "lead" else BRIEF_WORKER_FIELDS - BRIEF_LEAD_FIELDS
