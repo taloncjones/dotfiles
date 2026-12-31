@@ -511,9 +511,9 @@ inheriting an unverified work account.
 - `no_ai_attribution_bash.py` - Block AI attribution phrases in shell command bodies (agent names from `git/hooks/agent-tokens`)
 - `no_ai_comments.py` - Block tool-generated comments in code
 - `planning_artifact_guard.py` - Refuse staging or committing private specs, plans, and verification contracts in Claude and native Codex shell events
-- `rm_guard.py` - Reject catastrophic removal commands, and warn on zsh variable pitfalls, in native Codex shell events; Claude Code has its own critical-path check
+- `rm_guard.py` - Reject catastrophic removal commands in native Codex shell events; Claude Code has its own critical-path check
 - `scratch_policy.py` - Answer Claude residual permission prompts for verified scratch-only cleanup; Codex retains its native approval flow
-- `shell_hint.py` - Warn (never block) when a shell tool call backgrounds a job with a bare `&`, in Claude and native Codex shell events
+- `shell_hint.py` - Warn (never block) when a shell tool call backgrounds a job with a bare `&` or hits a zsh variable pitfall, in Claude and native Codex shell events
 
 ## Configuration
 

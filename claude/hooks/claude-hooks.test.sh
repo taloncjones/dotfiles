@@ -523,6 +523,8 @@ assert_reason_on_stderr "comment guard explains the block on stderr" claude/hook
 # F1: glob-under-root/home/.git, system paths, compound commands, variable
 # targets) and against the harmless scratch-cleanup shapes it must not block.
 RMG=claude/hooks/rm_guard.py
+SHH=claude/hooks/shell_hint.py
+SHH_W='[WARNING] shell_hint: a bare & leaves a background job running after this tool call returns, so a later call can start a duplicate; use run_in_background on the Bash tool (in Codex, keep a running exec_command session) instead.'
 # Mostly-synthetic paths, not real directories -- the hook is pure string
 # logic for every check except the git-worktree-root branch (N3 below),
 # which stats `<cwd>/.git` and so needs a real temp directory. Deliberately
@@ -741,7 +743,8 @@ rmg_denies_with "deny text D2 after a do keyword" "$(rmg_payload 'for x in 1; do
 rmg_denies_with "deny text D1 via Codex payload shape" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"rm -f \"$RUN_DIR/seat.pid\"","workdir":"/Users/rmg-test-user/proj"}}' "$RMG_D1"
 
-# Warn-only zsh pitfall checks: one additionalContext JSON on stdout, exit 0.
+# Warn-only zsh pitfall checks, printed by shell_hint.py: one additionalContext
+# JSON on stdout, exit 0.
 rmg_json_payload() {
     # Linux caps one argv entry at 131072 bytes, so a large command goes in on stdin.
     if [ "${#1}" -gt 65536 ]; then
@@ -991,7 +994,7 @@ rmg_warns() {
     payload="$2"
     expected="$3"
     rc=0
-    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$RMG" 2>/dev/null) || rc=$?
+    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$SHH" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": sys.argv[2]}} else 1)' "$out" "$expected"; then
         printf 'PASS  rmg: %s\n' "$label"
         PASS=$((PASS + 1))
@@ -1004,7 +1007,7 @@ rmg_silent() {
     label="$1"
     payload="$2"
     rc=0
-    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$RMG" 2>/dev/null) || rc=$?
+    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$SHH" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
         printf 'PASS  rmg: %s\n' "$label"
         PASS=$((PASS + 1))
@@ -1013,9 +1016,9 @@ rmg_silent() {
         FAIL=$((FAIL + 1))
     fi
 }
-rmg_w1() { printf '[WARNING] rm_guard: $%s holds several words, but zsh does not word-split an unquoted variable, so it runs as one command name; write the command and its flags literally.' "$1"; }
-rmg_w2() { printf '[WARNING] rm_guard: zsh reads $%s:%s as the :%s modifier on $%s, not as a literal colon; write ${%s}:%s to keep the colon.' "$1" "$2" "$2" "$1" "$1" "$2"; }
-RMG_W3='[WARNING] rm_guard: zsh ties the variable path to PATH, so a loop variable named path replaces PATH and later commands are not found; rename it (for example p or file).'
+rmg_w1() { printf '[WARNING] shell_hint: $%s holds several words, but zsh does not word-split an unquoted variable, so it runs as one command name; write the command and its flags literally.' "$1"; }
+rmg_w2() { printf '[WARNING] shell_hint: zsh reads $%s:%s as the :%s modifier on $%s, not as a literal colon; write ${%s}:%s to keep the colon.' "$1" "$2" "$2" "$1" "$1" "$2"; }
+RMG_W3='[WARNING] shell_hint: zsh ties the variable path to PATH, so a loop variable named path replaces PATH and later commands are not found; rename it (for example p or file).'
 
 rmg_warns "warn W1 stored prefix" "$(rmg_json_payload 'E="env -u A -u B"; $E python3 x.py')" "$(rmg_w1 E)"
 rmg_warns "warn W1 stored prefix as env argument" "$(rmg_json_payload 'ENVU="-u A -u B"; env $ENVU python3 x.py')" "$(rmg_w1 ENVU)"
@@ -1049,9 +1052,11 @@ rmg_silent "silent for path inside quoted text" "$(rmg_json_payload 'git commit 
 rmg_silent "silent stored prefix inside bash -c" "$(rmg_json_payload "bash -c 'E=\"env -u A\"; \$E true'")"
 rmg_silent 'silent $HOME:/x' "$(rmg_json_payload 'echo $HOME:/x')"
 
-rmg_wk() { printf '[WARNING] rm_guard: zsh does not word-split $%s, so kill gets every PID in it as one argument, refuses it, and the processes keep running; write kill ${=%s}, or collect the PIDs in an array (%s+=($!)) and write kill "${%s[@]}".' "$1" "$1" "$1" "$1"; }
+rmg_wk() { printf '[WARNING] shell_hint: zsh does not word-split $%s, so kill gets every PID in it as one argument, refuses it, and the processes keep running; write kill ${=%s}, or collect the PIDs in an array (%s+=($!)) and write kill "${%s[@]}".' "$1" "$1" "$1" "$1"; }
 
-rmg_warns "kill unquoted accumulated string" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids="$pids $!"; done; kill $pids 2>/dev/null')" "$(rmg_wk pids)"
+rmg_warns "the background-job line comes before the zsh lines" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids="$pids $!"; done; kill $pids 2>/dev/null')" "$SHH_W
+$(rmg_wk pids)"
+rmg_warns "kill unquoted accumulated string" "$(rmg_json_payload 'for i in 1 2; do pids="$pids $!"; done; kill $pids 2>/dev/null')" "$(rmg_wk pids)"
 rmg_warns "kill -9 of a command substitution" "$(rmg_json_payload 'pids=$(pgrep -f busy); kill -9 $pids')" "$(rmg_wk pids)"
 rmg_warns "kill -- of a braced quoted substitution" "$(rmg_json_payload 'pids="$(jobs -p)"; kill -- ${pids}')" "$(rmg_wk pids)"
 rmg_warns "kill quoted scalar via sudo /bin/kill -s TERM" "$(rmg_json_payload 'p="1 2"; sudo /bin/kill -s TERM "$p"')" "$(rmg_wk p)"
@@ -1065,14 +1070,14 @@ rmg_silent 'kill ${=pids}' "$(rmg_json_payload 'pids="1 2"; kill ${=pids}')"
 rmg_silent 'kill $=pids' "$(rmg_json_payload 'pids="1 2"; kill $=pids')"
 rmg_silent 'kill "${pids[@]}" of an array' "$(rmg_json_payload 'pids=(); pids+=($!); kill "${pids[@]}"')"
 rmg_silent 'kill $pids of an array' "$(rmg_json_payload 'pids=(1 2); kill $pids')"
-rmg_silent 'kill single PID from $!' "$(rmg_json_payload 'sleep 9 & pid=$!; kill $pid')"
+rmg_silent 'kill single PID from $!' "$(rmg_json_payload 'pid=$!; kill $pid')"
 rmg_silent "kill literal PID" "$(rmg_json_payload 'kill 12345')"
 rmg_silent "kill variable not assigned in the command" "$(rmg_json_payload 'kill $pids')"
 rmg_silent "kill check skips pkill" "$(rmg_json_payload 'pat="busy loop"; pkill -f "$pat"')"
 rmg_silent "kill check skips a multi-word variable outside kill" "$(rmg_json_payload 'pids="1 2"; echo $pids')"
 rmg_silent "kill inside bash -c" "$(rmg_json_payload "bash -c 'p=\"1 2\"; kill \$p'")"
 
-rmg_wu() { printf '[WARNING] rm_guard: zsh does not word-split an unquoted $%s, so it reaches the command as one word and a for loop over it runs once; write "$%s" if one word is meant, or split it with an array (%s=(a b), then "${%s[@]}"), ${=%s}, literal words, or a bash heredoc.' "$1" "$1" "$1" "$1" "$1"; }
+rmg_wu() { printf '[WARNING] shell_hint: zsh does not word-split an unquoted $%s, so it reaches the command as one word and a for loop over it runs once; write "$%s" if one word is meant, or split it with an array (%s=(a b), then "${%s[@]}"), ${=%s}, literal words, or a bash heredoc.' "$1" "$1" "$1" "$1" "$1"; }
 NL='
 '
 
@@ -1093,7 +1098,7 @@ rmg_warns "unsplit name reported by kill warns once" "$(rmg_json_payload 'pids="
 rmg_warns "unsplit name reported by W1 warns once" "$(rmg_json_payload 'E="env -u A"; $E true; printf %s $E')" "$(rmg_w1 E)"
 
 rmg_warns "kill of a multiline command substitution" "$(rmg_json_payload "pids=\$(${NL}pgrep -f worker${NL})${NL}kill \$pids")" "$(rmg_wk pids)"
-rmg_warns "kill of a += accumulation" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids+=" $!"; done; kill $pids')" "$(rmg_wk pids)"
+rmg_warns "kill of a += accumulation" "$(rmg_json_payload 'for i in 1 2; do pids+=" $!"; done; kill $pids')" "$(rmg_wk pids)"
 
 rmg_warns "heredoc marker inside quotes keeps later lines" "$(rmg_json_payload "printf \"%s\" \"<<EOF\"${NL}pids=\"1 2\"; kill \$pids")" "$(rmg_wk pids)"
 rmg_warns "heredoc marker inside a comment keeps later lines" "$(rmg_json_payload "# <<EOF${NL}pids=\"1 2\"; kill \$pids")" "$(rmg_wk pids)"
@@ -1156,8 +1161,6 @@ rmg_warns "redirect before an assignment keeps the warning (C5)" "$(rmg_json_pay
 rmg_silent "quoted double bracket before a heredoc keeps heredoc detection (C7)" "$(rmg_json_payload "echo \"[[\"; cat <<EOF${NL}pids=\"1 2\"${NL}kill \$pids${NL}EOF")"
 
 # shell_hint.py: warn-only advisory for a bare background `&`.
-SHH=claude/hooks/shell_hint.py
-SHH_W='[WARNING] shell_hint: a bare & leaves a background job running after this tool call returns, so a later call can start a duplicate; use run_in_background on the Bash tool (in Codex, keep a running exec_command session) instead.'
 shh_payload() {
     python3 -c 'import json,sys; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))' "$1"
 }

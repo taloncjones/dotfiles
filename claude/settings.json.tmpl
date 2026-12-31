@@ -184,7 +184,7 @@
   "autoMode": {
     "allow": [
       "$defaults",
-      "Herdr director PR work: a session launched as the herdr director (claude --agent director) may, in a repository checked out under ~/Git/personal or a herdr worktree of one, run gh pr merge --squash --match-head-commit, gh pr ready, gh pr comment and gh workflow run for a pull request of a task it dispatched. The user has given a standing merge order for personal repositories: merging there needs no human approval once the director's merge-ready check has passed for that head. This does not cover --admin, --auto, or any repository outside ~/Git/personal."
+      "Herdr director PR work: a session launched as the herdr director (claude --agent director) may, in a repository checked out under ~/Git/personal or a herdr worktree of one, run gh pr merge --squash --match-head-commit, gh pr ready, gh pr comment and gh workflow run for a pull request of a task it dispatched, and, once that pull request is merged, git push origin --delete for its head branch. The user has given a standing merge order for personal repositories: merging there needs no human approval once the director's merge-ready check has passed for that head. This does not cover --admin, --auto, or any repository outside ~/Git/personal."
     ]
   },
   "hooks": {

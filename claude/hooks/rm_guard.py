@@ -25,12 +25,11 @@ substitution the scan cannot pair denies when an rm follows it. Other deleters
 (`find -delete`, `xargs rm`, `gio trash`, etc.) and `rm` reached only via a
 pipe are not inspected; that residual is left to the classifier.
 
-The hook also runs warn-only checks for recurring zsh pitfalls (a stored
-multi-word command prefix, a `$var:X` modifier, a loop variable named `path`,
-`kill` of a multi-PID scalar that zsh does not word-split, a multi-word scalar
-expanded unquoted as an argument or `for` list).
-A warning is printed as PreToolUse `additionalContext` JSON on stdout with exit
-0; it never blocks, and a denial never prints to stdout.
+`zsh_warnings` finds recurring zsh pitfalls (a stored multi-word command
+prefix, a `$var:X` modifier, a loop variable named `path`, `kill` of a
+multi-PID scalar that zsh does not word-split, a multi-word scalar expanded
+unquoted as an argument or `for` list). It lives here because it needs this
+parser; shell_hint.py prints the warnings, in Claude and in Codex.
 
 Runs before Codex shell tool calls. Fails open on any exception,
 and on any segment that contains no `rm`/`rmdir` token.
@@ -85,16 +84,16 @@ VAR_REF = re.compile(r"^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)
 MODIFIER = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*):([acehlqrstuAPQ&])")
 
 WARN_PREFIX = (
-    "[WARNING] rm_guard: $%s holds several words, but zsh does not word-split "
+    "[WARNING] shell_hint: $%s holds several words, but zsh does not word-split "
     "an unquoted variable, so it runs as one command name; write the command "
     "and its flags literally."
 )
 WARN_MODIFIER = (
-    "[WARNING] rm_guard: zsh reads $%s:%s as the :%s modifier on $%s, not as a "
+    "[WARNING] shell_hint: zsh reads $%s:%s as the :%s modifier on $%s, not as a "
     "literal colon; write ${%s}:%s to keep the colon."
 )
 WARN_PATH = (
-    "[WARNING] rm_guard: zsh ties the variable path to PATH, so a loop variable "
+    "[WARNING] shell_hint: zsh ties the variable path to PATH, so a loop variable "
     "named path replaces PATH and later commands are not found; rename it "
     "(for example p or file)."
 )
@@ -864,7 +863,7 @@ def unquoted_text(command: str) -> str:
     return "".join(out)
 
 WARN_KILL = (
-    "[WARNING] rm_guard: zsh does not word-split $%s, so kill gets every PID in "
+    "[WARNING] shell_hint: zsh does not word-split $%s, so kill gets every PID in "
     "it as one argument, refuses it, and the processes keep running; write "
     "kill ${=%s}, or collect the PIDs in an array (%s+=($!)) and write "
     'kill "${%s[@]}".'
@@ -872,7 +871,7 @@ WARN_KILL = (
 
 
 WARN_UNSPLIT = (
-    "[WARNING] rm_guard: zsh does not word-split an unquoted $%s, so it reaches "
+    "[WARNING] shell_hint: zsh does not word-split an unquoted $%s, so it reaches "
     "the command as one word and a for loop over it runs once; write \"$%s\" if "
     "one word is meant, or split it with an array (%s=(a b), then "
     '"${%s[@]}"), ${=%s}, literal words, or a bash heredoc.'
@@ -1356,13 +1355,6 @@ def main():
         if reason:
             print(reason, file=sys.stderr)
             sys.exit(2)
-
-        warnings = zsh_warnings(command)
-        if warnings:
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": "\n".join(warnings),
-            }}))
         sys.exit(0)
     except Exception:
         # Fail open: a crashed guard must never block work.
