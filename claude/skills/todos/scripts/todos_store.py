@@ -149,12 +149,11 @@ def preserve(repo, dst, rel, path):
     folder, base = os.path.split(rel)
     stem, suffix = os.path.splitext(base)
     out = os.path.join(dst, "conflicts", folder, f"{stem}.{digest}{suffix}")
-    if os.path.exists(out):
-        if same(path, out):
-            return out
+    if not os.path.exists(out):
+        copy(path, out)
+    elif not same(path, out):
         print(f"todos: import: conflict copy {out} was edited; resolve it and rerun", file=sys.stderr)
         return None
-    copy(path, out)
     if repo and not commit_paths(repo, [out], "todos: import", int(os.stat(path).st_mtime)):
         print(f"todos: sync skipped: commit refused for {rel}", file=sys.stderr)
         return None
@@ -197,7 +196,7 @@ def import_tree(argv):
         elif not same(s, d):
             if not conflict(rel, s):
                 ok = False
-            continue
+                continue
         if bucket == "completed" and top:
             stale = os.path.join(dst, "pending", name)
             if os.path.exists(stale):

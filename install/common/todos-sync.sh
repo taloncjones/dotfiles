@@ -21,6 +21,8 @@ UNIT_DIR="$HOME/.config/systemd/user"
 SERVICE="$UNIT_DIR/dotfiles-todos-sync.service"
 TIMER="$UNIT_DIR/dotfiles-todos-sync.timer"
 THRESHOLD=3
+# Below the 5 minute interval, above the ~60 s a locked 1Password signer waits.
+LIMIT="${TODOS_SYNC_LIMIT:-120}"
 
 say()  { printf '[todos-sync] %s\n' "$1"; }
 warn() { printf '[todos-sync] WARNING: %s\n' "$1" >&2; }
@@ -31,11 +33,17 @@ write_file() {
   mkdir -p "$(dirname "$1")" && cat >"$tmp" && mv -f "$tmp" "$1"
 }
 
+# The unit starts without the shell's environment; zsh reads the alert from the same root.
+xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g'; }
+
 darwin() { [ "$(uname)" = Darwin ]; }
 domain() { printf 'gui/%s' "$(id -u)"; }
 
 install_launchd() {
+  local env=""
   mkdir -p "$STATE"
+  [ -z "${XDG_STATE_HOME:-}" ] \
+    || env="<key>EnvironmentVariables</key><dict><key>XDG_STATE_HOME</key><string>$(xml "$XDG_STATE_HOME")</string></dict>"
   write_file "$PLIST" <<PLIST || { warn "cannot write $PLIST"; return 0; }
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,12 +51,13 @@ install_launchd() {
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$SELF</string><string>run</string></array>
-  <key>WorkingDirectory</key><string>$DOTFILEDIR</string>
+  <array><string>/bin/bash</string><string>$(xml "$SELF")</string><string>run</string></array>
+  <key>WorkingDirectory</key><string>$(xml "$DOTFILEDIR")</string>
+  $env
   <key>StartInterval</key><integer>300</integer>
   <key>RunAtLoad</key><true/>
-  <key>StandardOutPath</key><string>$STATE/agent.log</string>
-  <key>StandardErrorPath</key><string>$STATE/agent.log</string>
+  <key>StandardOutPath</key><string>$(xml "$STATE/agent.log")</string>
+  <key>StandardErrorPath</key><string>$(xml "$STATE/agent.log")</string>
 </dict>
 </plist>
 PLIST
@@ -65,7 +74,9 @@ install_systemd() {
     warn "no systemd user manager; background todo sync not installed"
     return 0
   fi
+  local env=""
   mkdir -p "$STATE"
+  [ -z "${XDG_STATE_HOME:-}" ] || env="Environment=\"XDG_STATE_HOME=$XDG_STATE_HOME\""
   write_file "$SERVICE" <<UNIT || { warn "cannot write $SERVICE"; return 0; }
 [Unit]
 Description=Sync the todo store
@@ -73,6 +84,7 @@ Description=Sync the todo store
 [Service]
 Type=oneshot
 ExecStart=/bin/bash $SELF run
+$env
 WorkingDirectory=$DOTFILEDIR
 UNIT
   write_file "$TIMER" <<UNIT || { warn "cannot write $TIMER"; return 0; }
@@ -134,16 +146,52 @@ reconcile_alert() {
   fi
 }
 
-cmd_run() {
-  mkdir -p "$STATE"
-  exec 9>>"$STATE/run.lock"
-  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || exit 0
+bounded_sync() {
+  # `todos.sh sync` in its own process group, stopped after LIMIT seconds: a
+  # signer waiting for approval must not hold the run and store locks.
+  # TERM first, so git removes its index.lock.
+  python3 - "$LIMIT" "$TODOS_SH" <<'PY'
+import os, signal, subprocess, sys
 
+limit, script = sys.argv[1:]
+job = subprocess.Popen(["bash", script, "sync"], stdin=subprocess.DEVNULL, start_new_session=True)
+try:
+    sys.exit(job.wait(timeout=float(limit)))
+except subprocess.TimeoutExpired:
+    os.killpg(job.pid, signal.SIGTERM)
+    try:
+        job.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(job.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # macOS reports a dead group as EPERM
+        pass
+    job.wait()
+    print(f"todos: sync skipped: timed out after {limit} seconds")
+    sys.exit(124)
+PY
+}
+
+cmd_run() {
   PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   export PATH
+  mkdir -p "$STATE"
   cd "$DOTFILEDIR" || exit 0
   local out rc=0 before after
-  out=$(bash "$TODOS_SH" sync 2>&1) || rc=$?
+  exec 9>>"$STATE/run.lock"
+  out=$(python3 -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(75)' 2>&1) || rc=$?
+  [ "$rc" -ne 75 ] || exit 0
+  if [ "$rc" -eq 0 ]; then
+    out=$(bounded_sync 2>&1) || rc=$?
+  else
+    out="todos: sync skipped: python3 cannot take the run lock (exit $rc) $out"
+  fi
   before=$(failures_now)
 
   # A busy store says nothing about sync health: keep the count, repair the alert.
@@ -153,7 +201,7 @@ cmd_run() {
   fi
 
   printf '%s\n' "$out" | write_file "$STATE/last.log"
-  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'todos: sync skipped:'; then
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -qE 'todos: (sync skipped:|\.todos is local)'; then
     printf '0\n' | write_file "$STATE/failures"
     reconcile_alert 0
     exit 0
@@ -187,6 +235,7 @@ cmd_uninstall() {
     rm -f "$TIMER" "$SERVICE"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
+  rm -f "$STATE/alert" "$STATE/failures"
   say "removed the todo sync unit"
 }
 

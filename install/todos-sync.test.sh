@@ -117,6 +117,16 @@ if [ "$rc" = 0 ] && [ ! -e "$H/.config/systemd" ] && ! grep -q 'enable' "$H/call
     && case "$out" in *WARNING*) true ;; *) false ;; esac; then
   pass "systemd: no user manager skips cleanly"; else fail "systemd: no user manager skips cleanly ($rc|$out)"; fi
 
+# The job starts without the shell's environment, so a custom state root travels in the unit.
+H="$(new_home 'xdg&mac' Darwin)"
+sx "$H" env XDG_STATE_HOME="$H/state" bash "$SYNC" install >/dev/null 2>&1
+check "launchd: unit carries XDG_STATE_HOME and escapes paths" "$H/state" \
+  "$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["EnvironmentVariables"]["XDG_STATE_HOME"])' "$H/Library/LaunchAgents/dotfiles.todos-sync.plist" 2>&1)"
+H=$(new_home xdglin Linux)
+sx "$H" env XDG_STATE_HOME="$H/state" bash "$SYNC" install >/dev/null 2>&1
+check "systemd: unit carries XDG_STATE_HOME" "Environment=\"XDG_STATE_HOME=$H/state\"" \
+  "$(grep '^Environment=' "$H/.config/systemd/user/dotfiles-todos-sync.service")"
+
 # --- run (R10) ---
 H=$(new_home runok Linux); store_fixture "$H"; stray "$H"
 run_sync "$H"; rc=$?
@@ -139,7 +149,34 @@ if [ "$rc" = 0 ] && [ ! -e "$S/last.log" ] && [ ! -e "$S/failures" ] \
     && ! g -C "$H/remote.git" ls-tree -r --name-only main | grep -q 'stray'; then
   pass "run: overlapping run exits without touching state"; else fail "run: overlapping run exits without touching state ($rc)"; fi
 
+# A signer that never returns must not hold the locks: the run ends and counts as a failure.
+H=$(new_home signer Linux); store_fixture "$H"; stray "$H"; S=$(state_of "$H")
+printf '#!/bin/sh\necho $$ >"%s/signer.pid"\nexec sleep 300\n' "$H" >"$H/signer"; chmod +x "$H/signer"
+g -C "$H/store" config commit.gpgsign true; g -C "$H/store" config gpg.format ssh
+g -C "$H/store" config gpg.ssh.program "$H/signer"; g -C "$H/store" config user.signingkey "key::ssh-ed25519 AAAA"
+run_sync "$H" TODOS_SYNC_LIMIT=3; rc=$?
+if [ "$rc" = 0 ] && [ -s "$H/signer.pid" ] && ! kill -0 "$(cat "$H/signer.pid")" 2>/dev/null \
+    && [ "$(cat "$S/failures")" = 1 ] && grep -q 'todos: sync skipped: timed out after 3 seconds' "$S/last.log" \
+    && [ ! -e "$H/store/.git/index.lock" ]; then
+  pass "run: a stuck signer is stopped and counted"
+else fail "run: a stuck signer is stopped and counted ($rc|$(cat "$S/failures" 2>/dev/null)|$(cat "$S/last.log" 2>/dev/null))"; fi
+g -C "$H/store" config commit.gpgsign false
+run_sync "$H"
+check "run: the next run pushes the edit" "0|1" \
+  "$(tr -d '\n' <"$S/failures")|$(g -C "$H/remote.git" ls-tree -r --name-only main | grep -c stray)"
+
 # --- signal (R11) ---
+H=$(new_home nopy Linux); store_fixture "$H"; S=$(state_of "$H")
+printf '#!/bin/sh\nexit 127\n' >"$H/.local/bin/python3"; chmod +x "$H/.local/bin/python3"
+run_sync "$H"
+check "signal: a broken python3 counts as a failure" "1" "$(tr -d '\n' <"$S/failures" 2>/dev/null)"
+
+H=$(new_home local Linux); store_fixture "$H"; S=$(state_of "$H"); mkdir -p "$S"; printf '2\n' >"$S/failures"
+rm "$H/df/.todos"; mkdir -p "$H/df/.todos/pending"
+run_sync "$H"
+check "signal: an unlinked store counts as a failure" "3|alert" \
+  "$(tr -d '\n' <"$S/failures")|$([ -f "$S/alert" ] && echo alert || echo none)"
+
 H=$(new_home sig Linux); store_fixture "$H"; stray "$H"; break_remote "$H"; S=$(state_of "$H")
 for _ in 1 2 3 4; do run_sync "$H"; done
 if [ "$(cat "$S/failures")" = 4 ] && [ -f "$S/alert" ] && grep -q 'todos: sync skipped:' "$S/last.log" \
@@ -196,6 +233,12 @@ sx "$H" bash "$SYNC" install >/dev/null 2>&1; : >"$H/calls.log"
 sx "$H" bash "$SYNC" uninstall >/dev/null 2>&1
 check "uninstall: removes the launchd unit" "gone|launchctl bootout gui/$(id -u)/dotfiles.todos-sync" \
   "$([ -e "$PLIST" ] && echo here || echo gone)|$(sed -n 1p "$H/calls.log")"
+
+H=$(new_home unalert Linux); S=$(state_of "$H"); mkdir -p "$S"
+printf '3\n' >"$S/failures"; printf 'todo sync failing\n' >"$S/alert"
+sx "$H" bash "$SYNC" uninstall >/dev/null 2>&1
+check "uninstall: clears the alert" "none|none" \
+  "$([ -e "$S/alert" ] && echo alert || echo none)|$([ -e "$S/failures" ] && echo count || echo none)"
 
 H=$(new_home unlin Linux); UD="$H/.config/systemd/user"
 sx "$H" bash "$SYNC" install >/dev/null 2>&1; : >"$H/calls.log"

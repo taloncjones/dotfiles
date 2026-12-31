@@ -2026,6 +2026,22 @@ test_import_interrupted_closure() {
 }
 test_import_interrupted_closure
 
+test_import_differing_closure() {
+  local root s d; root=$(canon_helper "$(mktemp -d)")
+  mk_remote "$root"; mk_side "$root" a
+  d="$root/a-store/repos/dotfiles/.todos"
+  printf 'store\n' >"$d/pending/2026-01-01-x.md"; printf 'store done\n' >"$d/completed/2026-01-01-x.md"
+  stg -C "$root/a-store" add -A; stg -C "$root/a-store" commit -qm fixture
+  s="$root/src"; mkdir -p "$s/completed"; printf 'src done\n' >"$s/completed/2026-01-01-x.md"
+  (cd "$root/a" && TODOS_OFFLINE=1 st import "$s") >/dev/null 2>&1
+  assert_eq "import: differing completed copy still closes the pending one" \
+    "$([ -e "$d/pending/2026-01-01-x.md" ] && echo open || echo closed)|$(cat "$d/completed/2026-01-01-x.md")|$(cat "$d"/conflicts/completed/2026-01-01-x.*.md)|$(cat "$d"/conflicts/pending/2026-01-01-x.*.md)" \
+    "closed|store done|src done|store"
+  assert_eq "import: differing closure leaves the store clean" "$(stg -C "$root/a-store" status --porcelain)" ""
+  rm -rf "$root"
+}
+test_import_differing_closure
+
 test_import_edited_conflict_blocks() {
   local root s d f rc; root=$(canon_helper "$(mktemp -d)")
   mk_remote "$root"; mk_side "$root" a
