@@ -1742,8 +1742,10 @@ printf 'edited\n' >"$CPFIX/claude/commands/tdd.md"
 printf 'mine\n' >"$CPFIX/claude/commands/local-only.md"
 printf 'ecc\n' >"$CPFIX/claude/commands/pr.md"
 git -C "$CPFIX" add -f claude/commands/pr.md
+printf 'ecc\n' >"$CPFIX/linked-file"
+ln -s ../../linked-file "$CPFIX/claude/commands/linked.md"
 ECC_BLOB="$(git hash-object --no-filters "$CPFIX/claude/commands/plan.md")"
-for f in commands/plan.md agents/planner.md commands/tdd.md commands/pr.md; do
+for f in commands/plan.md agents/planner.md commands/tdd.md commands/pr.md commands/linked.md; do
     printf '%s %s\n' "$ECC_BLOB" "$f"
 done >"$CPFIX/install/common/ecc-legacy-blobs.txt"
 if (DOTFILEDIR="$CPFIX" sweep_ecc_copies "[test]") >"$TMP/out" 2>&1 &&
@@ -1754,12 +1756,12 @@ else
     fail "ECC sweep deletes exact untracked copies, ignored or not"
 fi
 if [ -f "$CPFIX/claude/commands/tdd.md" ] && [ -f "$CPFIX/claude/commands/local-only.md" ] &&
-   [ -f "$CPFIX/claude/commands/pr.md" ] &&
+   [ -f "$CPFIX/claude/commands/pr.md" ] && [ -L "$CPFIX/claude/commands/linked.md" ] &&
    grep -qF 'claude/commands/tdd.md has an ECC file name but different content' "$TMP/out" &&
    ! grep -q 'local-only' "$TMP/out"; then
-    pass "ECC sweep keeps edited, user and tracked files"
+    pass "ECC sweep keeps edited, user, tracked and symlinked files"
 else
-    fail "ECC sweep keeps edited, user and tracked files"
+    fail "ECC sweep keeps edited, user, tracked and symlinked files"
 fi
 printf 'ecc\n' >"$CPFIX/claude/commands/plan.md"
 if (DOTFILEDIR="$CPFIX"

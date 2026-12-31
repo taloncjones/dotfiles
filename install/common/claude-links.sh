@@ -826,7 +826,9 @@ sweep_ecc_copies() {
       break
     }
     deleted=$((deleted + 1))
-  done <<<"$untracked"
+  done <<EOF
+$untracked
+EOF
   [ "$deleted" -eq 0 ] || echo "$label [OK] Deleted $deleted leftover ECC files"
   return "$failed"
 }

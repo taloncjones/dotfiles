@@ -17,18 +17,14 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ai-update-test.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
-# The update moves leftover ECC files out of its own checkout, so it runs from a
-# scratch copy: on a live checkout it would move real files into this test's
-# temporary HOME, which the trap deletes.
+# The update sweeps its own checkout, so it runs from a scratch copy.
 LIVE="$(pwd)"
-live_untracked() { git -C "$LIVE" ls-files --others -- claude/agents claude/commands claude/hooks; }
-LIVE_BEFORE="$(live_untracked)"
+. install/scratch-checkout.sh
+LIVE_BEFORE="$(sweepable_files "$LIVE")"
 DOTFILEDIR="$TMP/repo"
 export DOTFILEDIR
 mkdir -p "$DOTFILEDIR"
-git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - | tar -xf - -C "$DOTFILEDIR"
-git -C "$DOTFILEDIR" init -q
-git -C "$DOTFILEDIR" add -A
+make_scratch_checkout "$LIVE" "$DOTFILEDIR"
 AI_UPDATE="$DOTFILEDIR/$AI_UPDATE"
 
 # One leftover that the first run must delete.
@@ -248,7 +244,7 @@ else
     fail "update --ai fails on an invalid herdr remote cache after later steps"
 fi
 
-[ "$(live_untracked)" = "$LIVE_BEFORE" ] \
+still_present "$LIVE" "$LIVE_BEFORE" \
     && pass "live checkout keeps its untracked files" || fail "live checkout keeps its untracked files"
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

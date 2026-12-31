@@ -554,7 +554,6 @@ e916e57bf18ed7dfb7b1a3eabe745d4892cebb6b commands/security-scan.md
 3acfd418b35c9405f2dad0e01a23cdea4b6a1754 commands/sessions.md
 3bfb914d3881ffe736fb3ac093e6d155f0911192 commands/sessions.md
 4713b82fb239e5d3ed971c36e4f5a13d74942558 commands/sessions.md
-49a1b87a7467750ed7ecb9deeb1a1d401f29666d commands/sessions.md
 9ff470a2f1737319b0e4838b8cc427dbe5786ac1 commands/sessions.md
 bf38bc80807ba1f5cd403cb4c69cd19ca74e5428 commands/sessions.md
 cf31435b0e5eb3c26d6711b5e9666f7bcf441fb4 commands/sessions.md
@@ -562,13 +561,11 @@ d54f02ecf4efbd6534f2bf77965c8a4f8f6a36e4 commands/sessions.md
 d777319e86926e79d4aa00dd7da0e9beeef75754 commands/sessions.md
 87224b9cd12ef626398ff99d5aa624c122e4a686 commands/setup-pm.md
 1077ab7429ab70d55dce0b8550fa78ce1298b25d commands/skill-create.md
-1c998ed41848c0e12dfea5110ccaeae23fd99308 commands/skill-create.md
 8fc53f0867774502d88cd38f4596e15a8bf3926e commands/skill-create.md
 aeeeec26dfea782505de830759c6d5fbaae1f5ce commands/skill-create.md
 dcf1df74630cbf13978ff7734c93c4cd679cb530 commands/skill-create.md
 185c9a62435ac5064d18829eb3721f7206d35da0 commands/skill-health.md
 35e49914738d80d245c229154cec6d7cd1ab106d commands/skill-health.md
-7a5fc0e000be01d250cec4b436788d37d68fbf1f commands/skill-health.md
 82cf59a4dca6bea6f7a3a58fe48950c12a04d6df commands/skill-health.md
 b150803dd6556dc69046f54af7f6cf36e0cb787c commands/skill-health.md
 b9cb64f5ae8a8e31873e055fb8fc9479214ab0b4 commands/skill-health.md
@@ -597,7 +594,6 @@ a75f2332c38767f9339caa8ff93810949fbd41f8 commands/update-docs.md
 06df4413b55fda0ab042cd3537667c7ec2974be4 hooks/README.md
 09ff7921e25d54d4992606a1d3041b4c6e8d99f5 hooks/README.md
 0d0383261bb126591545fcbd8befb47b6970f2f5 hooks/README.md
-0e9f35c858cabf7b4dc950e1ab207263ffa0f3fd hooks/README.md
 13726e8da1341dc91f519e4a8a5b2112db140dcf hooks/README.md
 144bc89adfab595a7a6ef932b7fe5ff917ceec37 hooks/README.md
 1fc1fb230c3e93ad8cc5d78f731a62abf3e4e96a hooks/README.md
@@ -655,7 +651,6 @@ efcdcee9126ba6efc2f5398426102aa4f3167495 hooks/codex-hooks.json
 528b03f83aa497d9ccf398455304796a12a1b5ba hooks/hooks.json
 530732969fc09d3df63c40c42027fa69c79c783e hooks/hooks.json
 56da376bd7a37b87d0b3ef2dad6dafe1151eac5d hooks/hooks.json
-5928535cc507c2bdc7dc547f9a1c529415fccb6c hooks/hooks.json
 5c5aad843bb150ba26f8f16388afe5d04ac63d40 hooks/hooks.json
 5cccc6e869f2ef0daf10ec8c084257267aed7f97 hooks/hooks.json
 5d6c36486b6157430342346027041cc630743838 hooks/hooks.json

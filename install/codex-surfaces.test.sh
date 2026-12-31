@@ -2,7 +2,12 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-export CODEX_SURFACES_SCRIPT="$SCRIPT_DIR/common/codex-surfaces.py"
+# One case runs link.sh, so work from a scratch copy of the checkout.
+. "$SCRIPT_DIR/scratch-checkout.sh"
+SCRATCH_DIR="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH_DIR"' EXIT
+make_scratch_checkout "$SCRIPT_DIR/.." "$SCRATCH_DIR"
+export CODEX_SURFACES_SCRIPT="$SCRATCH_DIR/install/common/codex-surfaces.py"
 
 if command -v uv >/dev/null 2>&1; then
   set -- uv run --python '>=3.11' --no-project --offline --no-cache python

@@ -6,12 +6,9 @@ custom_home="$(mktemp -d)"
 repo_dir="$(mktemp -d)"
 repo_dir="$(cd "$repo_dir" && pwd -P)"
 trap 'rm -rf "$test_home" "$custom_home" "$repo_dir"' EXIT HUP INT TERM
-# link.sh deletes leftover ECC files from its own checkout, so run a scratch copy.
-live_untracked() { git -C "$live_dir" ls-files --others -- claude/agents claude/commands claude/hooks; }
-live_before="$(live_untracked)"
-(cd "$live_dir" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$repo_dir"
-git -C "$repo_dir" init -q
-git -C "$repo_dir" add -A
+. "$live_dir/install/scratch-checkout.sh"
+live_before="$(sweepable_files "$live_dir")"
+make_scratch_checkout "$live_dir" "$repo_dir"
 HOME="$test_home" DOTFILEDIR="$repo_dir" bash "$repo_dir/install/common/link.sh" >"$test_home/install.log" 2>&1
 cp "$test_home/.codex/config.toml" "$test_home/before.toml"
 HOME="$test_home" DOTFILEDIR="$repo_dir" bash "$repo_dir/install/common/link.sh" >>"$test_home/install.log" 2>&1
@@ -52,4 +49,4 @@ assert result.returncode == 0, result.stderr
 assert json.loads(result.stdout) == {}, result.stdout
 print('[OK] Codex adapters are linked, registered, idempotent, and valid outside Herd')
 PY
-test "$(live_untracked)" = "$live_before"
+still_present "$live_dir" "$live_before"
