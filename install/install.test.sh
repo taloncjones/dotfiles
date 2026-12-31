@@ -36,7 +36,9 @@ assert "cloud bootstrap installs no plugin" \
 assert "cloud instructions stand alone without the machine install" \
     sh -c "test -s claude/cloud-instructions.md && ! rg -q -i '~/\\.claude|~/Git|^@|herdr|codex' claude/cloud-instructions.md"
 assert "cloud merge exception still needs green CI and an independent review" \
-    sh -c "tr -s ' \n' ' ' <claude/cloud-instructions.md | rg -q 'never another one. It still needs green CI, an approving review of the current head by a session that did not write the change, and every other check it names, all reread right before the merge'"
+    sh -c "tr -s ' \n' ' ' <claude/cloud-instructions.md | rg -q 'in a repository owned by the GitHub account .taloncjones., never another one. It still needs green CI, an approving review of the current head by a session that did not write the change, and every other check it names, all reread right before the merge'"
+assert "cloud commit identity is personal only in owned repositories" \
+    sh -c "tr -s ' \n' ' ' <claude/cloud-instructions.md | rg -q 'In a repository owned by the GitHub account .taloncjones., set its .user.name. .*In any other repository, ask Talon which identity to use'"
 assert "cloud setup script fetches the tracked cloud instructions" \
     rg -q -F 'raw.githubusercontent.com/taloncjones/dotfiles/main/claude/cloud-instructions.md' CLAUDE.md
 
