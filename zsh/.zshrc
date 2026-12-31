@@ -211,6 +211,7 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 [[ -r "${${(%):-%N}:A:h:h}/bin/herdr-shims/path.sh" ]] && source "${${(%):-%N}:A:h:h}/bin/herdr-shims/path.sh"
 
 # todos-sync notice: install/common/todos-sync.sh writes this file while background sync keeps failing.
+# It can name a personal todo, so a shell on another Claude config stays quiet.
 _todos_sync_alert="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/todos-sync/alert"
-[[ -f $_todos_sync_alert ]] && print -r -- "[WARNING] $(<$_todos_sync_alert)"
+[[ -f $_todos_sync_alert && ${CLAUDE_CONFIG_DIR:-$HOME/.claude} == $HOME/.claude ]] && print -r -- "[WARNING] $(<$_todos_sync_alert)"
 unset _todos_sync_alert

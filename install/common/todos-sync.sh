@@ -11,8 +11,9 @@
 set -u
 
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SELF="$HERE/todos-sync.sh"
 DOTFILEDIR="${DOTFILEDIR:-$(cd -P "$HERE/../.." && pwd)}"
+# The unit runs the primary checkout's copy, not a worktree's that can be removed.
+SELF="$DOTFILEDIR/install/common/todos-sync.sh"
 TODOS_SH="$DOTFILEDIR/claude/skills/todos/scripts/todos.sh"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/todos-sync"
 LABEL=dotfiles.todos-sync
@@ -147,29 +148,54 @@ reconcile_alert() {
 }
 
 bounded_sync() {
-  # `todos.sh sync` in its own process group, stopped after LIMIT seconds: a
-  # signer waiting for approval must not hold the run and store locks.
-  # TERM first, so git removes its index.lock.
+  # `todos.sh sync` in its own process group, stopped after LIMIT seconds or when
+  # this job is stopped: a signer waiting for approval must not hold the locks.
   python3 - "$LIMIT" "$TODOS_SH" <<'PY'
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 
 limit, script = sys.argv[1:]
+
+
+def signal_group(sig):
+    """Send sig to the job's group; False when no live member is left."""
+    job.poll()  # reap the leader, so only live members count
+    try:
+        os.killpg(job.pid, sig)
+    except (ProcessLookupError, PermissionError):  # macOS reports a dead group as EPERM
+        return False
+    return True
+
+
+def stop():
+    """TERM, up to 5 s for the whole group (git removes its index.lock), then KILL."""
+    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 1)):
+        signal_group(sig)
+        deadline = time.monotonic() + wait
+        while signal_group(0):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        else:
+            return
+
+
+def stopped(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(sig, stopped)
 job = subprocess.Popen(["bash", script, "sync"], stdin=subprocess.DEVNULL, start_new_session=True)
 try:
-    sys.exit(job.wait(timeout=float(limit)))
+    code = job.wait(timeout=float(limit))
 except subprocess.TimeoutExpired:
-    os.killpg(job.pid, signal.SIGTERM)
-    try:
-        job.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(job.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # macOS reports a dead group as EPERM
-        pass
-    job.wait()
+    stop()
     print(f"todos: sync skipped: timed out after {limit} seconds")
-    sys.exit(124)
+    code = 124
+except SystemExit:
+    stop()
+    raise
+sys.exit(code)
 PY
 }
 

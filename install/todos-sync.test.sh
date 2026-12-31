@@ -151,19 +151,37 @@ if [ "$rc" = 0 ] && [ ! -e "$S/last.log" ] && [ ! -e "$S/failures" ] \
 
 # A signer that never returns must not hold the locks: the run ends and counts as a failure.
 H=$(new_home signer Linux); store_fixture "$H"; stray "$H"; S=$(state_of "$H")
-printf '#!/bin/sh\necho $$ >"%s/signer.pid"\nexec sleep 300\n' "$H" >"$H/signer"; chmod +x "$H/signer"
-g -C "$H/store" config commit.gpgsign true; g -C "$H/store" config gpg.format ssh
-g -C "$H/store" config gpg.ssh.program "$H/signer"; g -C "$H/store" config user.signingkey "key::ssh-ed25519 AAAA"
+# It needs a second to clean up after TERM, as git may to remove its index.lock.
+stuck_signer() {
+  printf '#!/bin/sh\ntrap "sleep 1; echo done >%s/cleaned; exit 1" TERM\necho $$ >"%s/signer.pid"\nsleep 300 &\nwait\n' "$1" "$1" >"$1/signer"
+  chmod +x "$1/signer"
+  g -C "$1/store" config commit.gpgsign true; g -C "$1/store" config gpg.format ssh
+  g -C "$1/store" config gpg.ssh.program "$1/signer"; g -C "$1/store" config user.signingkey "key::ssh-ed25519 AAAA"
+}
+stuck_signer "$H"
 run_sync "$H" TODOS_SYNC_LIMIT=3; rc=$?
 if [ "$rc" = 0 ] && [ -s "$H/signer.pid" ] && ! kill -0 "$(cat "$H/signer.pid")" 2>/dev/null \
     && [ "$(cat "$S/failures")" = 1 ] && grep -q 'todos: sync skipped: timed out after 3 seconds' "$S/last.log" \
-    && [ ! -e "$H/store/.git/index.lock" ]; then
+    && [ -e "$H/cleaned" ] && [ ! -e "$H/store/.git/index.lock" ]; then
   pass "run: a stuck signer is stopped and counted"
 else fail "run: a stuck signer is stopped and counted ($rc|$(cat "$S/failures" 2>/dev/null)|$(cat "$S/last.log" 2>/dev/null))"; fi
 g -C "$H/store" config commit.gpgsign false
 run_sync "$H"
 check "run: the next run pushes the edit" "0|1" \
   "$(tr -d '\n' <"$S/failures")|$(g -C "$H/remote.git" ls-tree -r --name-only main | grep -c stray)"
+
+# launchd stops a job by signalling its process group; the sync must not outlive it.
+H=$(new_home stopped Linux); store_fixture "$H"; stray "$H"; stuck_signer "$H"
+sx "$H" env DOTFILEDIR="$H/df" TODOS_SYNC_LIMIT=60 python3 -c 'import os, sys
+os.setsid()
+open(sys.argv[2], "w").write(str(os.getpid()))
+os.execvp("bash", ["bash", sys.argv[1], "run"])' "$SYNC" "$H/job.pid" >/dev/null 2>&1 &
+HOLDERS="$HOLDERS $!"
+n=0; while [ ! -s "$H/signer.pid" ] && [ "$n" -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+kill -TERM -- "-$(cat "$H/job.pid")"
+n=0; while kill -0 "$(cat "$H/signer.pid")" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+if [ -s "$H/signer.pid" ] && ! kill -0 "$(cat "$H/signer.pid")" 2>/dev/null; then pass "run: stopping the job stops its sync"
+else fail "run: stopping the job stops its sync"; kill -KILL "$(cat "$H/signer.pid")" 2>/dev/null; fi
 
 # --- signal (R11) ---
 H=$(new_home nopy Linux); store_fixture "$H"; S=$(state_of "$H")
@@ -220,6 +238,10 @@ printf 'todo sync failing for 3 runs: boom; see log\n' >"$H/.local/state/dotfile
 loud=$(HOME="$H" zsh -f "$TMP/notice.zsh" 2>&1)
 check "zsh: prints the alert line" "|[WARNING] todo sync failing for 3 runs: boom; see log" "$quiet|$loud"
 
+work=$(HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude-work" zsh -f "$TMP/notice.zsh" 2>&1)
+personal=$(HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" zsh -f "$TMP/notice.zsh" 2>&1)
+check "zsh: a shell on another account's config stays quiet" "|$loud" "$work|$personal"
+
 # --- status and uninstall (R13) ---
 H=$(new_home stat Linux); S=$(state_of "$H"); mkdir -p "$S"
 printf '7\n' >"$S/failures"; printf 'todo sync failing for 7 runs: boom; see log\n' >"$S/alert"
@@ -227,6 +249,11 @@ out=$(sx "$H" bash "$SYNC" status)
 if printf '%s\n' "$out" | grep -q '^unit: .*dotfiles-todos-sync.timer$' && printf '%s\n' "$out" | grep -q '^exists: no$' \
     && printf '%s\n' "$out" | grep -q '^failures: 7$' && printf '%s\n' "$out" | grep -q '^alert: todo sync failing for 7 runs'; then
   pass "status: prints failures and alert"; else fail "status: prints failures and alert ($out)"; fi
+
+H=$(new_home primary Darwin); mkdir -p "$H/primary"
+sx "$H" env DOTFILEDIR="$H/primary" bash "$SYNC" install >/dev/null 2>&1
+check "install: the unit runs the DOTFILEDIR copy, not the caller's" "1|0" \
+  "$(grep -c "<string>$H/primary/install/common/todos-sync.sh</string>" "$H/Library/LaunchAgents/dotfiles.todos-sync.plist")|$(grep -c "<string>$SYNC</string>" "$H/Library/LaunchAgents/dotfiles.todos-sync.plist")"
 
 H=$(new_home unmac Darwin); PLIST="$H/Library/LaunchAgents/dotfiles.todos-sync.plist"
 sx "$H" bash "$SYNC" install >/dev/null 2>&1; : >"$H/calls.log"
