@@ -211,6 +211,12 @@ Captured in this cloud container, 2026-07-02 (abridged):
 cloud-doctor: all checks passed.
 ```
 
+`cloud-doctor: short rules only (full layer not installed).` with exit 0 = the
+container has just `claude/cloud-instructions.md`, from the environment's Setup
+script. That is the healthy state in project threads and shared environments;
+do not run `bootstrap-cloud.sh` there. In a dotfiles session outside a project
+it means the SessionStart hook did not run.
+
 `[X] git author is still the platform default` = `reattribute_git_identity`
 never ran -- commits would be misattributed to the platform seed identity
 (incident: commit 2304015).

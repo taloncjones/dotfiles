@@ -74,7 +74,8 @@ Phase 3.
 line, final line `cloud-doctor: all checks passed.`, exit 0. It checks, in
 order: symlinked assets, machine-local `settings.json` with `account_guard.py`
 in SessionStart, both plugin ids in `installed_plugins.json`, git author not
-the platform default, python3/node on PATH.
+the platform default, python3/node on PATH. The final line `cloud-doctor: short
+rules only` also exits 0 but does not pass this gate: the full layer is missing.
 
 If any `[X]` -> run `"$CLAUDE_PROJECT_DIR/bootstrap-cloud.sh"` once, re-run the
 doctor. If it still fails -> dotfiles-debugging-playbook.

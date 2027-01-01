@@ -12,6 +12,10 @@
 #      "Claude <noreply@anthropic.com>" that bootstrap-cloud reattributes
 #   5. python3 and node are on PATH (hooks and statusline need them at runtime)
 #
+# A container that has only the short rules (claude/cloud-instructions.md, put
+# there by the environment's Setup script) gets its own verdict and exit 0: none
+# of the checks above apply to it.
+#
 # Read-only: never modifies anything. Exit 1 if any [X] check fails.
 # Respects CLAUDE_CONFIG_DIR; defaults to ~/.claude (cloud containers are
 # personal-account only).
@@ -33,6 +37,16 @@ section() { printf '\n--- %s ---\n' "$1"; }
 # --- 1. symlinked assets --------------------------------------------------
 section "claude assets ($CLAUDE_DIR)"
 
+# The heading is the first line of claude/cloud-instructions.md.
+if [ ! -L "$CLAUDE_DIR/CLAUDE.md" ] \
+  && grep -qxF '# Personal Instructions (cloud sessions)' "$CLAUDE_DIR/CLAUDE.md" 2>/dev/null; then
+  ok "CLAUDE.md is the short cloud rules file"
+  info "No links, settings or hooks are expected, as in a project thread."
+  info "A dotfiles session outside a project should have the full layer: check its SessionStart hook."
+  printf '\ncloud-doctor: short rules only (full layer not installed).\n'
+  exit 0
+fi
+
 DOTFILES=""
 if [ -L "$CLAUDE_DIR/CLAUDE.md" ] && [ -e "$CLAUDE_DIR/CLAUDE.md" ]; then
   # Derive the dotfiles root from the anchor link: <root>/claude/global-instructions.md
@@ -46,7 +60,7 @@ if [ -L "$CLAUDE_DIR/CLAUDE.md" ] && [ -e "$CLAUDE_DIR/CLAUDE.md" ]; then
 elif [ -L "$CLAUDE_DIR/CLAUDE.md" ]; then
   fail "CLAUDE.md is a DANGLING symlink -> $(readlink "$CLAUDE_DIR/CLAUDE.md") (re-run bootstrap-cloud.sh)"
 else
-  fail "CLAUDE.md missing or not a symlink at $CLAUDE_DIR/CLAUDE.md (bootstrap-cloud.sh never ran?)"
+  fail "CLAUDE.md missing or not a symlink at $CLAUDE_DIR/CLAUDE.md (project thread or shared environment: check the Setup script in the root CLAUDE.md; otherwise bootstrap-cloud.sh never ran)"
 fi
 
 for name in operating-principles.md commands agents hooks skills rules references statusline.js; do
