@@ -318,6 +318,35 @@ else
     printf 'FAIL  AC1 production invocation writes no bytecode next to the hook\n' >&2; FAIL=$((FAIL + 1))
 fi
 
+# Import cost: outside herdr the hook loads none of its siblings, and inside
+# herdr a call with no write target never loads the orchestrator core.
+import_trace() {
+    printf '%s' "$(payload Bash "$SID_A" "$1" "$R")" | env HOME="$H" TMPDIR="$T" CLAUDE_CONFIG_DIR="$CFG" HERDR_ENV="$2" \
+        python3 -X importtime "$HOOK" 2>"$FIX/imports" >/dev/null
+}
+if import_trace "echo x > $R/tracked.txt" "" && ! grep -q 'herdr_\|rm_guard\|workflow_context' "$FIX/imports"; then
+    printf 'PASS  AC1 no HERDR_ENV: exits before importing any sibling module\n'; PASS=$((PASS + 1))
+else
+    printf 'FAIL  AC1 no HERDR_ENV: exits before importing any sibling module\n' >&2; FAIL=$((FAIL + 1))
+fi
+# importtime omits a module loaded through importlib, so look for what the core imports.
+if import_trace "git status" 1 && grep -q 'rm_guard' "$FIX/imports" && ! grep -q 'agent_runtime\|herdr_coordination' "$FIX/imports"; then
+    printf 'PASS  AC1 owner read-only command never loads the orchestrator core\n'; PASS=$((PASS + 1))
+else
+    printf 'FAIL  AC1 owner read-only command never loads the orchestrator core\n' >&2; FAIL=$((FAIL + 1))
+fi
+
+cp -R "$FIX/hooks" "$FIX/hooks-broken"
+printf '<<<<<<< conflict\n' > "$FIX/hooks-broken/herdr_orch_core.py"
+rc=0
+printf '%s' "$(payload Edit "$SID_A" "$R/tracked.txt" "$R")" | env HOME="$H" TMPDIR="$T" CLAUDE_CONFIG_DIR="$CFG" HERDR_ENV=1 \
+    python3 "$FIX/hooks-broken/orch_edit_guard.py" 2>"$FIX/broken.err" >/dev/null || rc=$?
+if [ "$rc" = 1 ] && grep -q 'orch_edit_guard: cannot load .*herdr_orch_core.py' "$FIX/broken.err"; then
+    printf 'PASS  AC1 a core that cannot be imported is reported, not hidden\n'; PASS=$((PASS + 1))
+else
+    printf 'FAIL  AC1 a core that cannot be imported is reported, not hidden (rc=%s)\n' "$rc" >&2; FAIL=$((FAIL + 1))
+fi
+
 # --- AC2: owner denied on guarded Edit/Write targets --------------------
 hook_case "AC2 Edit tracked denied" deny Edit "$R/tracked.txt" "$R" "$SID_A"
 printf '{"session_id":"%s","host":"h","pid":1,"heartbeat_ts":0,"fence":99}' "$SID_C" > "$RD_A/owner.json"
@@ -2028,7 +2057,9 @@ if [ -x "$HOOK" ] && head -n 1 "$HOOK" | grep -qx '#!/usr/bin/env python3' \
 else
     printf 'FAIL  static: hook is executable, python3 shebang, compiles\n' >&2; FAIL=$((FAIL + 1))
 fi
-if grep -q '^sys.dont_write_bytecode = True' "$HOOK" && grep -q '^import rm_guard' "$HOOK" && grep -q '^import herdr_orch_core as core' "$HOOK"; then
+if grep -q '^sys.dont_write_bytecode = True' "$HOOK" \
+        && [ "$(grep -n '^sys.dont_write_bytecode = True' "$HOOK" | cut -d: -f1)" -lt "$(grep -n '^import rm_guard' "$HOOK" | cut -d: -f1)" ] \
+        && grep -q '^core = LazyModule("herdr_orch_core")' "$HOOK"; then
     printf 'PASS  static: bytecode suppression precedes the sibling imports\n'; PASS=$((PASS + 1))
 else
     printf 'FAIL  static: bytecode suppression precedes the sibling imports\n' >&2; FAIL=$((FAIL + 1))
