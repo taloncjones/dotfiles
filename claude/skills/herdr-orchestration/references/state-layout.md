@@ -527,7 +527,22 @@ small-tier caps (`ship.small`): positive ints up to 5 files and 150 lines
 (defaults 3 and 40) and path prefixes that force a full gate (no empty
 prefix, no whitespace). `dispatch-gate` renders them as
 `herdr-ship-small-caps:` and `herdr-ship-small-sensitive:` brief lines and
-refuses invalid values. `push` and `pr` are
+refuses invalid values. An optional `"early"` sets what the implement worker
+sends to GitHub from its first commit on; `render-brief` reads it and refuses
+any other value:
+
+| `early`   | The implement worker                                                     |
+| --------- | ------------------------------------------------------------------------ |
+| `"auto"`  | pushes the task branch, and opens a draft PR only in a public repository |
+| `"draft"` | pushes the task branch and opens a draft PR                              |
+| `"push"`  | pushes the task branch and opens no PR                                   |
+| `"off"`   | pushes nothing; the work stays local until the ship step                 |
+
+Absent, it is `"auto"` where `merge-authority` prints `director` (a personal
+repository) and `"off"` elsewhere. A draft PR runs `pull_request` CI on every
+push, so a private repository gets one only by choosing `"draft"`. `push:
+false` forces `"off"`; `pr: false`, or an origin that is not on GitHub, allows
+the push but no PR. `push` and `pr` are
 booleans defaulting to true; `merge`
 is `"auto"` (squash-merge on a co-review APPROVE) or `"human"` (report for
 the owner's confirm). When the block or `merge` is absent, `merge` is

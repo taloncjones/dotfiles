@@ -1,9 +1,14 @@
 #!/bin/sh
 set -eu
-repo_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+live_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 test_home="$(mktemp -d)"
 custom_home="$(mktemp -d)"
-trap 'rm -rf "$test_home" "$custom_home"' EXIT HUP INT TERM
+repo_dir="$(mktemp -d)"
+repo_dir="$(cd "$repo_dir" && pwd -P)"
+trap 'rm -rf "$test_home" "$custom_home" "$repo_dir"' EXIT HUP INT TERM
+. "$live_dir/install/scratch-checkout.sh"
+live_before="$(sweepable_files "$live_dir")"
+make_scratch_checkout "$live_dir" "$repo_dir"
 HOME="$test_home" DOTFILEDIR="$repo_dir" bash "$repo_dir/install/common/link.sh" >"$test_home/install.log" 2>&1
 cp "$test_home/.codex/config.toml" "$test_home/before.toml"
 HOME="$test_home" DOTFILEDIR="$repo_dir" bash "$repo_dir/install/common/link.sh" >>"$test_home/install.log" 2>&1
@@ -44,3 +49,4 @@ assert result.returncode == 0, result.stderr
 assert json.loads(result.stdout) == {}, result.stdout
 print('[OK] Codex adapters are linked, registered, idempotent, and valid outside Herd')
 PY
+still_present "$live_dir" "$live_before"

@@ -19,7 +19,8 @@ gone: recreate it as kickoff does, or ask the owner to stop. (5) After
 `launch`, read `tasks/<task_id>.done.json`; if it names the dead launch, the
 old worker's `emit-done` landed late and the new row superseded it: report it
 and stop the new worker (best effort).
-On "stop", `write-task` the status the owner names (`failed` or `abandoned`).
+On "stop", `write-task` the status the owner names (`failed` or `abandoned`), and name any pushed task branch and open
+draft PR (`ship.early`) in the report; both stay until the owner removes them.
 
 ## settle details
 

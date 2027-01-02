@@ -13786,7 +13786,7 @@ for phrase in ("Keep the turn alive while your own run finishes", "bounded until
 assert "ending your turn ends the run" in mech
 assert "runner_timeout" not in t
 assert "<cmd>" not in t
-assert t.count("\n") <= 769  # +13 lines for the mocks and mocks-review blocks, +7 for mocks-plan, +2 sub-worker line
+assert t.count("\n") <= 797  # +13 lines for the mocks and mocks-review blocks, +7 for mocks-plan, +2 sub-worker line, +29 for early-push
 assert 'echo "EXIT $?"' not in t
 PY
 
@@ -13825,7 +13825,7 @@ for phrase in ("finished without a hand-back report", "<base_sha>..HEAD",
                "git diff --cached", "self-chosen whole-branch review",
                "close them all before"):
     assert phrase in rules, phrase
-assert t.count("\n") <= 769  # +13 lines for the mocks and mocks-review blocks, +7 for mocks-plan, +2 sub-worker line
+assert t.count("\n") <= 797  # +13 lines for the mocks and mocks-review blocks, +7 for mocks-plan, +2 sub-worker line, +29 for early-push
 PY
 
 check "render-brief: the template holds every block the phase table names" <<PY
@@ -14667,7 +14667,8 @@ BASE = {
 }
 for name, digest in BASE.items():
     assert hashlib.sha256(b[name].encode()).hexdigest() == digest, name
-assert set(b) - set(BASE) == {"intro-lead", "lead", "close-lead", "routing-lead", "ground-rules-lead", "mocks", "mocks-review", "mocks-plan"}, sorted(set(b) - set(BASE))
+assert set(b) - set(BASE) == {"intro-lead", "lead", "close-lead", "routing-lead", "ground-rules-lead", "mocks", "mocks-review", "mocks-plan",
+                              "early-push", "early-pr-auto", "early-pr-draft"}, sorted(set(b) - set(BASE))
 row = c.BRIEF_PHASES["lead"]
 assert row["prefix"] == "lead" and row["emit"] == "implement" and set(row["allows"]) == {"focus_file", "no_workflow"}
 PY
@@ -16833,6 +16834,52 @@ t = task_of(fx)
 assert settled(t, head) == "light-accepted", settled(t, head)
 assert settled(t, "c" * 40) is None
 assert settled({k: v for k, v in t.items() if k != "light_accept"}, head) is None
+PY
+
+check "render-brief: an implement brief pushes early by repository kind and ship.early" <<'PY'
+import os
+exec(open(os.environ["BRIEF_FIXTURE"]).read())
+fresh = {k: v for k, v in record.items() if k != "pr_number"}
+fresh.update(status="in-progress", review_head_sha=None)
+config = os.path.join(rd, "config.json")
+def brief(ship=None, rec=fresh, phase="implement"):
+    put(rec)
+    open(config, "w").write(json.dumps({} if ship is None else {"ship": ship}))
+    out, text = rendered("--phase", phase, *(("--artifact-class", "behavior") if phase == "plan" else ()))
+    common(phase, out, text)
+    return text
+PUSH, PR, ASK = f"git push -u origin {branch}:{branch}", "gh pr create --draft --repo acme/widget --base main", "gh repo view acme/widget"
+def shape(text):
+    return PUSH in text, PR in text, ASK in text
+OFF = (False, False, False)
+text = brief()
+assert shape(text) == (True, True, True), "personal default: push, draft only when public"
+assert text.index("## Ground rules") < text.index("## Early push") < text.index("## Close")
+assert shape(brief({"early": "auto"})) == (True, True, True)
+assert shape(brief({"early": "draft"})) == (True, True, False)
+assert shape(brief({"early": "push"})) == (True, False, False)
+assert shape(brief({"early": "off"})) == OFF
+assert shape(brief({"early": "draft", "push": False})) == OFF
+assert shape(brief({"early": "draft", "pr": False})) == (True, False, False)
+assert shape(brief(rec=dict(fresh, pr_number=77))) == OFF, "the ship step owns a recorded PR"
+assert shape(brief(phase="plan")) == OFF
+open(config, "w").write(json.dumps({"ship": {"early": "yes"}}))
+p = render("--phase", "implement")
+assert p.returncode == 2 and "ship.early" in p.stderr, (p.returncode, p.stderr)
+# Outside a personal repository nothing leaves the machine unless config says so.
+c.merge_authority = lambda *a, **k: {"authority": "human"}
+import argparse, pathlib
+ns = argparse.Namespace(repo_slug=slug, runtime="claude", personal=False)
+blocks = c.brief_blocks(c.BRIEF_TEMPLATE_PATH.read_text())
+early = lambda ship: c._brief_early_push(fresh, ns, pathlib.Path(repo), blocks, {"ship": ship})
+assert early({}) == ""
+assert PUSH in early({"early": "push"}) and PR in early({"early": "draft"})
+PY
+
+check "docs: the ship step takes over the worker's early draft PR" <<'PY'
+import re
+ship = " ".join(open("claude/skills/herdr-orchestration/references/ship-step.md").read().split())
+assert ship.index("gh pr edit <n>") < ship.index("gh pr ready <n>") < ship.index("then record `pr_number`") < ship.index("gh pr create")
 PY
 
 check "render-brief: close step carries full_suite from the merge base" <<'PY'

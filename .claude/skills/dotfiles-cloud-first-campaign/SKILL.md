@@ -167,7 +167,7 @@ NOT registered (`known_marketplaces.json` and
 registers; see the corrected Phase 1 pin entry.
 
 Observed baseline (2026-07-02, session 1 of a NON-dotfiles repo): the
-hook-only rollout (latam-bess: no Setup script, no committed declaration;
+hook-only rollout (no Setup script, no committed declaration;
 that repo's committed SessionStart hook clones this dotfiles repo and runs
 `bootstrap-cloud.sh`) was audited fresh the same day. The
 asset/identity/settings layer was fully live SAME-session: cloud-doctor exit
@@ -202,8 +202,11 @@ of the cloud saga). The platform installs declared plugins natively pre-launch
 from the cloned repo.
 
 **Option 2** -- paste into the environment's Setup script field (verbatim from
-`CLAUDE.md` and the `bootstrap-cloud.sh` header; repo is public, no GitHub
-grant needed):
+the `bootstrap-cloud.sh` header; repo is public, no GitHub grant needed).
+[WARNING] Not on an environment shared by other repositories or project
+threads: use the short-rules Setup script in the root `CLAUDE.md` ("Cloud
+sessions") there.
+
 
 ```bash
 git clone https://github.com/taloncjones/dotfiles "$HOME/dotfiles" 2>/dev/null || git -C "$HOME/dotfiles" pull

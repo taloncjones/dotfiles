@@ -1827,31 +1827,31 @@ test('task rows link the title to the board and the PR to GitHub', async ($, on)
 test('jira keys link to JIRA_URL and stay plain when it is unset', async ($, on) => {
   const w = newWorld({
     ...owner('a'),
-    ...task('a', 'BESS-3832', { kind: 'jira', title: 'Jira task', workers: [worker()] }),
-    ...task('a', 't2', { jira_key: 'BESS-3835', title: 'Keyed task', workers: [worker()] }),
+    ...task('a', 'PROJ-1001', { kind: 'jira', title: 'Jira task', workers: [worker()] }),
+    ...task('a', 't2', { jira_key: 'PROJ-1002', title: 'Keyed task', workers: [worker()] }),
   })
   w.env.JIRA_URL = 'https://jira.example.com/'
   const clock = stub(on, w)
   await bootAt($, clock)
   const ui = await pane($)
   expect(await hrefs(ui)).toEqual([
-    'https://jira.example.com/browse/BESS-3832', 'https://jira.example.com/browse/BESS-3835',
+    'https://jira.example.com/browse/PROJ-1001', 'https://jira.example.com/browse/PROJ-1002',
   ].sort())
   const text = (await lines(ui)).join('\n')
-  expect(text).toContain('BESS-3832')
-  expect(text).toContain('BESS-3835')
+  expect(text).toContain('PROJ-1001')
+  expect(text).toContain('PROJ-1002')
 
   delete w.env.JIRA_URL
   await clock.advance(15000)
   expect(await hrefs(ui)).toEqual([])
-  expect((await lines(ui)).join('\n')).toContain('BESS-3832')
+  expect((await lines(ui)).join('\n')).toContain('PROJ-1001')
   w.env.JIRA_URL = 'ftp://x'
   await clock.advance(15000)
   expect(await hrefs(ui)).toEqual([])
-  expect((await lines(ui)).join('\n')).toContain('BESS-3835')
+  expect((await lines(ui)).join('\n')).toContain('PROJ-1002')
 
   // With no key anywhere the key cell is gone and the title keeps its offset.
-  for (const id of ['BESS-3832', 't2']) delete w.files[`${ROOT}/a/tasks/${id}.json`]
+  for (const id of ['PROJ-1001', 't2']) delete w.files[`${ROOT}/a/tasks/${id}.json`]
   Object.assign(w.files, task('a', 't3', { title: 'Plain task', pr_number: 3, workers: [worker()] }))
   await clock.advance(15000)
   expect(await rowOf(ui, 'Plain task')).toMatch(/^#3\s{5}Plain task/)
@@ -1860,7 +1860,7 @@ test('jira keys link to JIRA_URL and stay plain when it is unset', async ($, on)
 test('PR and done tab rows link PR numbers and Jira keys', async ($, on) => {
   const w = newWorld({
     ...owner('a'),
-    ...task('a', 't1', { title: 'Jira task', jira_key: 'BESS-3835', pr_number: 5, workers: [worker()] }),
+    ...task('a', 't1', { title: 'Jira task', jira_key: 'PROJ-1002', pr_number: 5, workers: [worker()] }),
     ...task('a', 'd1', { status: 'merged', pr_number: 9, pr_url: PR_URL(9), head_sha: 'abcdef0123' }),
   })
   w.env.JIRA_URL = 'https://jira.example.com'
@@ -1873,7 +1873,7 @@ test('PR and done tab rows link PR numbers and Jira keys', async ($, on) => {
     Object.fromEntries((await ui.findAll({ type: 'Link' })).map((l: any) => [labelOf(l), hrefOf(l)]))
   const prs = await byText()
   expect(prs['#5']).toBe(PR_URL(5))
-  expect(prs.t1).toBe('https://jira.example.com/browse/BESS-3835')
+  expect(prs.t1).toBe('https://jira.example.com/browse/PROJ-1002')
   await ui.press({ key: 'tab-done' })
   const done = await byText()
   expect(done['#9']).toBe(PR_URL(9))
@@ -1908,12 +1908,12 @@ test('queue and linked rows fit the pane', async ($, on) => {
   const w = newWorld({
     ...owner('a'), ...boardFiles(), ...queueFile(['q1', 'q2', 'q3']),
     ...todoFile('q1', long), ...todoFile('q2', long), ...todoFile('q3', long),
-    ...task('a', 'BESS-3832', {
+    ...task('a', 'PROJ-1001', {
       kind: 'jira', title: long, todo_id: 'q9', pr_number: 12, branch: 'secret/branch-name',
       workers: [worker()],
     }),
     ...task('a', 't2', {
-      title: long, jira_key: 'BESS-3835', pr_number: 13, branch: 'secret/other', workers: [worker()],
+      title: long, jira_key: 'PROJ-1002', pr_number: 13, branch: 'secret/other', workers: [worker()],
     }),
   })
   w.scope = scopeOf(ACCOUNT_A)
@@ -1925,7 +1925,7 @@ test('queue and linked rows fit the pane', async ($, on) => {
     const ui = await pane($, cols)
     await ui.press({ key: 'tab-tasks' })
     const tasks = await lines(ui)
-    expect(tasks.some(t => t.includes('BESS-3832'))).toBe(true)
+    expect(tasks.some(t => t.includes('PROJ-1001'))).toBe(true)
     const queue = await tabLines(ui, 'tab-queue')
     expect(queue.filter(t => /^\d\./.test(t)).length).toBe(3)
     for (const line of [...tasks, ...queue]) expect(line.length).toBeLessThanOrEqual(cols)

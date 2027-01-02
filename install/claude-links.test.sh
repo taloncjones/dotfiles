@@ -1769,6 +1769,99 @@ else
     fail "stamp write skipped through a symlinked stamp path"
 fi
 
+# --- sweep_ecc_copies --------------------------------------------------
+# Fixture repo with its own hash list: an exact ECC copy is deleted; an
+# edited copy, a user file and a tracked file stay.
+CPFIX="$TMP/ecc-copies"
+mkdir -p "$CPFIX/claude/agents" "$CPFIX/claude/commands" "$CPFIX/claude/hooks" "$CPFIX/install/common"
+git -C "$CPFIX" init -q
+printf 'claude/commands/*.md\n' >>"$CPFIX/.git/info/exclude"
+printf 'ecc\n' >"$CPFIX/claude/commands/plan.md"
+printf 'ecc\n' >"$CPFIX/claude/agents/planner.md"
+printf 'edited\n' >"$CPFIX/claude/commands/tdd.md"
+printf 'mine\n' >"$CPFIX/claude/commands/local-only.md"
+printf 'ecc\n' >"$CPFIX/claude/commands/pr.md"
+git -C "$CPFIX" add -f claude/commands/pr.md
+printf 'ecc\n' >"$CPFIX/linked-file"
+ln -s ../../linked-file "$CPFIX/claude/commands/linked.md"
+ECC_BLOB="$(git hash-object --no-filters "$CPFIX/claude/commands/plan.md")"
+for f in commands/plan.md agents/planner.md commands/tdd.md commands/pr.md commands/linked.md; do
+    printf '%s %s\n' "$ECC_BLOB" "$f"
+done >"$CPFIX/install/common/ecc-legacy-blobs.txt"
+if (DOTFILEDIR="$CPFIX" sweep_ecc_copies "[test]") >"$TMP/out" 2>&1 &&
+   grep -qF '[test] [OK] Deleted 2 leftover ECC files' "$TMP/out" &&
+   [ ! -e "$CPFIX/claude/commands/plan.md" ] && [ ! -e "$CPFIX/claude/agents/planner.md" ]; then
+    pass "ECC sweep deletes exact untracked copies, ignored or not"
+else
+    fail "ECC sweep deletes exact untracked copies, ignored or not"
+fi
+if [ -f "$CPFIX/claude/commands/tdd.md" ] && [ -f "$CPFIX/claude/commands/local-only.md" ] &&
+   [ -f "$CPFIX/claude/commands/pr.md" ] && [ -L "$CPFIX/claude/commands/linked.md" ] &&
+   grep -qF 'claude/commands/tdd.md has an ECC file name but different content' "$TMP/out" &&
+   ! grep -q 'local-only' "$TMP/out"; then
+    pass "ECC sweep keeps edited, user, tracked and symlinked files"
+else
+    fail "ECC sweep keeps edited, user, tracked and symlinked files"
+fi
+printf 'ecc\n' >"$CPFIX/claude/commands/plan.md"
+if (DOTFILEDIR="$CPFIX"
+    rm() { return 1; }
+    sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
+    fail "ECC sweep fails and names a file it cannot delete"
+elif [ -f "$CPFIX/claude/commands/plan.md" ] && grep -qF '[test] [X] could not delete claude/' "$TMP/out"; then
+    pass "ECC sweep fails and names a file it cannot delete"
+else
+    fail "ECC sweep fails and names a file it cannot delete"
+fi
+
+if (DOTFILEDIR="$CPFIX"
+    git() { [ "$1" = hash-object ] && return 128; command git "$@"; }
+    sweep_ecc_copies "[test]") >"$TMP/out" 2>&1; then
+    fail "ECC sweep reports a file it cannot read and keeps it"
+elif [ -f "$CPFIX/claude/commands/plan.md" ] && grep -qF '[test] [X] could not read claude/' "$TMP/out"; then
+    pass "ECC sweep reports a file it cannot read and keeps it"
+else
+    fail "ECC sweep reports a file it cannot read and keeps it"
+fi
+
+# --- warn_retired_plugin_projects ---------------------------------------
+WARN_CFG="$TMP/warn-cfg"
+mkdir -p "$WARN_CFG" "$TMP/proj-on/.claude" "$TMP/proj-off/.claude"
+printf '{"enabledPlugins": {"ecc@ecc": true, "other@market": true}}\n' >"$TMP/proj-on/.claude/settings.json"
+printf '{"enabledPlugins": {"ecc@ecc": false}}\n' >"$TMP/proj-off/.claude/settings.json"
+printf '{"projects": {"%s": {}, "%s": {}, "%s": {}}}\n' \
+    "$TMP/proj-on" "$TMP/proj-off" "$TMP/proj-gone" >"$WARN_CFG/.claude.json"
+warn_retired_plugin_projects "$WARN_CFG" "[test]" >"$TMP/out" 2>&1
+if grep -qF "$TMP/proj-on/.claude/settings.json (ecc@ecc)" "$TMP/out" &&
+   ! grep -qE 'proj-off|proj-gone|other@market' "$TMP/out"; then
+    pass "warning names only projects that enable a retired plugin"
+else
+    fail "warning names only projects that enable a retired plugin"
+fi
+printf '{"enabledPlugins": {"ecc@ecc": false}}\n' >"$TMP/proj-on/.claude/settings.local.json"
+if [ -z "$(warn_retired_plugin_projects "$WARN_CFG" "[test]" 2>&1)" ]; then
+    pass "no warning when local settings turn the plugin off"
+else
+    fail "no warning when local settings turn the plugin off"
+fi
+rm -f "$TMP/proj-on/.claude/settings.local.json"
+WARN_HOME="$TMP/warn-home"
+mkdir -p "$WARN_HOME/.claude"
+printf '{"enabledPlugins": {"ecc@ecc": true}}\n' >"$WARN_HOME/.claude/settings.json"
+printf '{"projects": {"%s": {}}}\n' "$WARN_HOME" >"$WARN_HOME/.claude.json"
+(HOME="$WARN_HOME" link_claude_config_dir "$WARN_HOME/.claude") >"$TMP/out" 2>&1
+if ! grep -qF '[WARNING] These project settings' "$TMP/out"; then
+    pass "no warning for user settings the reconcile has just fixed"
+else
+    fail "no warning for user settings the reconcile has just fixed"
+fi
+rm -f "$WARN_CFG/.claude.json"
+if [ -z "$(warn_retired_plugin_projects "$WARN_CFG" "[test]" 2>&1)" ]; then
+    pass "no warning without a project list"
+else
+    fail "no warning without a project list"
+fi
+
 # --- director agent asset -------------------------------------------------
 # The persona must be tracked despite the machine-local info/exclude pattern
 # claude/agents/*.md; the committed whitelist .gitignore outranks it. A

@@ -53,10 +53,16 @@ Otherwise, after `confirm-review` passes (`confirm-light` for a task with
 `light_accept`):
 
 1. Push: `git -C <worktree> push -u origin <branch>:<branch>` (explicit
-   refspec, never a bare push).
+   refspec, never a bare push). It is a no-op when the worker's early push
+   (`ship.early`) already sent this head.
 2. When `pr_number` is already on the task record (or
    `gh pr list --repo <owner/repo> --head <branch>` returns one), skip create
-   and keep that number. Otherwise write the PR body with Write to
+   and keep that number. When the task record has no `pr_number` and the PR
+   found is a draft, it is the worker's early draft: write the PR body as
+   below, replace its title and body with
+   `gh pr edit <n> --repo <owner/repo> --title <plain-language outcome> --body-file <file>`,
+   run `gh pr ready <n> --repo <owner/repo>`, then record `pr_number`.
+   Otherwise write the PR body with Write to
    `<account_payload>/herdr-orch/<slug>/artifacts/<task_id>/pr-body.md`
    (outside every git work tree), following the `/pr` conventions
    (description, test plan, Jira link), then open a non-draft PR:

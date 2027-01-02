@@ -16,6 +16,15 @@ assert() {
     fi
 }
 
+# The fixtures below run link.sh, so work from a scratch copy of the checkout.
+. install/scratch-checkout.sh
+live_dir="$PWD"
+live_before="$(sweepable_files "$live_dir")"
+scratch_dir="$(mktemp -d)"
+trap 'rm -rf "$scratch_dir"' EXIT
+make_scratch_checkout "$live_dir" "$scratch_dir"
+cd "$scratch_dir"
+
 assert "claude-plan-review skill exists" \
     test -f codex/skills/claude-plan-review/SKILL.md
 assert "claude-spec-review skill exists" \
@@ -155,8 +164,8 @@ assert "Codex AGENTS defines default skill routing" \
     rg -q '## Default Skill Routing' codex/AGENTS.md
 assert "Codex AGENTS no longer routes to retired ECC skills" \
     sh -c "! rg -q 'ecc:' codex/AGENTS.md"
-assert "Codex AGENTS keeps project-specific product names out of global defaults" \
-    sh -c "! rg -q 'Peru BESS|TimescaleDB|edge/cloud/simulator|dashboard/UI' codex/AGENTS.md claude/global-instructions.md"
+assert "global defaults carry no ticket key except the PROJ placeholder" \
+    sh -c "! rg -oNI '\b[A-Z]{2,}-[0-9]+\b' codex/AGENTS.md claude/global-instructions.md | rg -qv '^(PROJ|SHA|UTF)-'"
 
 project_skill_bridge_is_complete() {
     [ -L .agents/skills ] || return 1
@@ -510,6 +519,8 @@ isolates_fixture_codex_home() (
 
 assert "installer fixtures preserve an inherited caller Codex home" \
     isolates_fixture_codex_home
+assert "live checkout keeps its untracked files" \
+    still_present "$live_dir" "$live_before"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
