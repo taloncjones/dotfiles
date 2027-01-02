@@ -34,6 +34,24 @@ case "$out" in
     *) fail "missing rules point at the Setup script" ;;
 esac
 
+case "$out" in
+    *"re-run bootstrap-cloud.sh"*) fail "missing rules never recommend the full bootstrap per asset" ;;
+    *) pass "missing rules never recommend the full bootstrap per asset" ;;
+esac
+
+mkdir -p "$TMP/below"
+{ echo "# Something else"; cat claude/cloud-instructions.md; } >"$TMP/below/CLAUDE.md"
+rc=0; CLAUDE_CONFIG_DIR="$TMP/below" bash "$DOCTOR" >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 1 ]; then pass "a heading below line 1 still fails"; else fail "a heading below line 1 still fails (rc=$rc)"; fi
+
+mkdir -p "$TMP/link"
+ln -s "$(pwd -P)/claude/cloud-instructions.md" "$TMP/link/CLAUDE.md"
+rc=0; out="$(CLAUDE_CONFIG_DIR="$TMP/link" bash "$DOCTOR" 2>&1)" || rc=$?
+case "$rc:$out" in
+    1:*"short rules only"*|0:*) fail "a symlink to the short rules still fails (rc=$rc)" ;;
+    *) pass "a symlink to the short rules still fails" ;;
+esac
+
 mkdir -p "$TMP/other"
 echo "# Something else" >"$TMP/other/CLAUDE.md"
 rc=0; CLAUDE_CONFIG_DIR="$TMP/other" bash "$DOCTOR" >/dev/null 2>&1 || rc=$?

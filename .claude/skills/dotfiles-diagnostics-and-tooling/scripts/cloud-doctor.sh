@@ -39,12 +39,19 @@ section "claude assets ($CLAUDE_DIR)"
 
 # The heading is the first line of claude/cloud-instructions.md.
 if [ ! -L "$CLAUDE_DIR/CLAUDE.md" ] \
-  && grep -qxF '# Personal Instructions (cloud sessions)' "$CLAUDE_DIR/CLAUDE.md" 2>/dev/null; then
+  && [ "$(head -n 1 "$CLAUDE_DIR/CLAUDE.md" 2>/dev/null)" = '# Personal Instructions (cloud sessions)' ]; then
   ok "CLAUDE.md is the short cloud rules file"
   info "No links, settings or hooks are expected, as in a project thread."
   info "A dotfiles session outside a project should have the full layer: check its SessionStart hook."
   printf '\ncloud-doctor: short rules only (full layer not installed).\n'
   exit 0
+fi
+
+# With no CLAUDE.md at all this may be a project thread, where the full
+# bootstrap is the wrong fix, so the per-asset lines below leave it out.
+REBOOTSTRAP="; re-run bootstrap-cloud.sh"
+if [ ! -e "$CLAUDE_DIR/CLAUDE.md" ] && [ ! -L "$CLAUDE_DIR/CLAUDE.md" ]; then
+  REBOOTSTRAP=""
 fi
 
 DOTFILES=""
@@ -78,9 +85,9 @@ for name in operating-principles.md commands agents hooks skills rules reference
   elif [ -L "$path" ]; then
     fail "$name is a DANGLING symlink -> $(readlink "$path")"
   elif [ -e "$path" ]; then
-    fail "$name exists but is NOT a symlink (real dir shadows the dotfiles asset; re-run bootstrap-cloud.sh)"
+    fail "$name exists but is NOT a symlink (real dir shadows the dotfiles asset$REBOOTSTRAP)"
   else
-    fail "$name missing (re-run bootstrap-cloud.sh)"
+    fail "$name missing$REBOOTSTRAP"
   fi
 done
 
@@ -110,7 +117,7 @@ PY
   case "$hook_out" in
     UNPARSEABLE:*) fail "settings.json is not valid JSON ($hook_out)" ;;
     *account_guard.py*) ok "SessionStart hooks registered: $hook_out" ;;
-    "") fail "no SessionStart hooks in settings.json (template never reconciled; run bootstrap-cloud.sh)" ;;
+    "") fail "no SessionStart hooks in settings.json (template never reconciled$REBOOTSTRAP)" ;;
     *) fail "SessionStart hooks present ($hook_out) but account_guard.py missing (partial reconcile)" ;;
   esac
 else
