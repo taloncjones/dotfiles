@@ -17,8 +17,20 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ai-update-test.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
-DOTFILEDIR="$(pwd)"
+# The update sweeps its own checkout, so it runs from a scratch copy.
+LIVE="$(pwd)"
+. install/scratch-checkout.sh
+LIVE_BEFORE="$(sweepable_files "$LIVE")"
+DOTFILEDIR="$TMP/repo"
 export DOTFILEDIR
+mkdir -p "$DOTFILEDIR"
+make_scratch_checkout "$LIVE" "$DOTFILEDIR"
+AI_UPDATE="$DOTFILEDIR/$AI_UPDATE"
+
+# One leftover that the first run must delete.
+printf 'ecc\n' >"$DOTFILEDIR/claude/commands/leftover.md"
+printf '%s commands/leftover.md\n' "$(git hash-object --no-filters "$DOTFILEDIR/claude/commands/leftover.md")" \
+    >>"$DOTFILEDIR/install/common/ecc-legacy-blobs.txt"
 
 # Run the scoped update against a scratch HOME with a SANITIZED environment:
 # CODEX_HOME pinned into the scratch (inheriting the real one would let the
@@ -43,6 +55,11 @@ if run_ai_update >"$TMP/out.log" 2>&1; then
     pass "ai-update exits 0 against scratch HOME"
 else
     fail "ai-update exits 0 against scratch HOME (see $TMP/out.log)"
+fi
+if [ ! -e "$DOTFILEDIR/claude/commands/leftover.md" ]; then
+    pass "ai-update deletes a leftover ECC file"
+else
+    fail "ai-update deletes a leftover ECC file"
 fi
 
 # Claude layer: both config dirs linked and settings reconciled.
@@ -226,6 +243,9 @@ elif grep -qF 'herdr detection override failed' "$TMP/hm2.log" && [ -L "$HM_HOME
 else
     fail "update --ai fails on an invalid herdr remote cache after later steps"
 fi
+
+still_present "$LIVE" "$LIVE_BEFORE" \
+    && pass "live checkout keeps its untracked files" || fail "live checkout keeps its untracked files"
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

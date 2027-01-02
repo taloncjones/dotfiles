@@ -18,6 +18,8 @@ source "$DOTFILEDIR"/install/common/claude-links.sh
 echo "[ai-update] Linking Claude config dirs..."
 link_claude_config_dir "$HOME"/.claude
 link_claude_config_dir "$HOME"/.claude-work
+copies_status=0
+sweep_ecc_copies "[ai-update]" || copies_status=1
 
 # link_claude_config_dir tolerates a failed sweep and reconcile (|| true)
 # because the full install must not die half-way on a machine without
@@ -44,6 +46,10 @@ python3 "$DOTFILEDIR"/install/common/herdr_manifest.py || manifest_status=1
 
 if [ "$sweep_status" -ne 0 ]; then
   echo "[ai-update] [X] retired plugin sweep incomplete; see the [X] lines above"
+  exit 1
+fi
+if [ "$copies_status" -ne 0 ]; then
+  echo "[ai-update] [X] leftover ECC files not cleared; see the [X] line above"
   exit 1
 fi
 if [ "$manifest_status" -ne 0 ]; then
