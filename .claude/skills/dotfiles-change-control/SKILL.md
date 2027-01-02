@@ -50,9 +50,9 @@ your change needs.
 | Vendored-untracked             | `claude/rules/{common,cpp,python,rust,typescript,web}/` (retired-ECC leftovers)                         | NEVER edit by hand; delete leftovers (`ecc-update`/`ecc-sync-rules` are retired). Untracked by design (`claude/rules/.gitignore` whitelists only `personal/`).                                                    |
 | Project `.claude/` config      | `.claude/settings.json`, `.claude/hooks/session-start.sh`, `.claude/skills/`                            | Tracked, load-bearing for CLOUD sessions (plugin declaration is the pre-launch install path -- see claude-code-platform-reference). Changes here alter what every fresh cloud container gets on session 1.        |
 
-Vendored-but-TRACKED special case: `git/hooks/pre-commit` and `pre-push` are
-copies adapted from the retired ECC that ARE tracked (and NOTICE-listed) --
-do not hand-patch them; fix them here directly (see "Special protocol:
+Vendored-but-TRACKED special case: `git/hooks/pre-commit` is a
+copy adapted from the retired ECC that IS tracked (and NOTICE-listed) --
+fix it here directly (see "Special protocol:
 vendored content").
 
 Quick classification checks:
@@ -73,11 +73,9 @@ In order, for a change made inside a Claude Code session:
 
    | Hook (`claude/hooks/`)       | Event / matcher              | Blocks                                                                                                                                                                               |
    | ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-   | `commit_guard.py`            | PreToolUse Bash              | `git commit` commands whose message mentions Claude/Anthropic/Copilot/ChatGPT, AI co-author lines, AI-tool attribution footers, emojis                                               |
    | `no_ai_attribution_bash.py`  | PreToolUse Bash              | AI attribution in ANY outbound command payload (`gh pr comment`, `curl --data`) -- closes the non-commit gap                                                                         |
    | `planning_artifact_guard.py` | PreToolUse Bash              | `git add`/`git commit` that would record `docs/specs/`, `docs/plans/`, `docs/superpowers/`, `.planning/`, or `claude/contracts/`; override `DOTFILES_ALLOW_PLAN_ARTIFACTS=1`         |
    | `block_secrets.py`           | PreToolUse Read\|Edit\|Write | Access to `.env`, key files (`.pem`, `id_ed25519`, ...), credential dirs. Segment/basename matching, not substring (substring matching blocked the hook's own file -- fixed 52f807d) |
-   | `protect_claude_md.py`       | PreToolUse Edit\|Write       | Nothing -- WARNS on global CLAUDE.md edits                                                                                                                                           |
    | `emoji_guard.py`             | PostToolUse Edit\|Write      | Emojis written into files (exit 2 = block)                                                                                                                                           |
    | `no_ai_comments.py`          | PostToolUse Edit\|Write      | AI-tool-attribution comments in code (markdown exempt)                                                                                                                               |
    | `format_files.py`            | PostToolUse Edit\|Write      | Nothing -- runs prettier                                                                                                                                                             |
@@ -99,7 +97,6 @@ In order, for a change made inside a Claude Code session:
    | --------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
    | `commit-msg`                            | commit                | attribution terms, AI co-author lines, emojis in the message                                       | `DOTFILES_SKIP_COMMIT_MSG_GUARD=1`               |
    | `pre-commit` (derived from retired ECC) | commit                | staged high-signal secrets                                                                         | `ECC_SKIP_PRECOMMIT=1` or `ECC_SKIP_GIT_HOOKS=1` |
-   | `pre-push` (derived from retired ECC)   | push                  | failing lint/typecheck/test/build in Node projects (verification flow -- it does NOT scan secrets) | `ECC_SKIP_PREPUSH=1` or `ECC_SKIP_GIT_HOOKS=1`   |
    | `post-checkout`                         | checkout/worktree add | nothing -- hydrates `.todos`/`.planning` into worktrees                                            | n/a                                              |
 
    Bypass discipline: use only when the hook itself is broken (e.g. `rg`
@@ -194,20 +191,19 @@ When you change the template:
 - `codex/AGENTS.md` is repo-owned global policy. Native plugins own upstream
   guidance; do not reintroduce a copied instruction block or upstream global
   sync. See `.claude/skills/dotfiles-architecture-contract/references/install-layout.md`, "Codex plugin integration".
-- The git hooks `git/hooks/pre-commit` and `pre-push` are copies that are
-  TRACKED in git (adapted from the retired ECC, listed in `NOTICE`): do not
-  patch them against an upstream that no longer exists -- fix them here
-  directly.
+- The git hook `git/hooks/pre-commit` is a copy that is TRACKED in git
+  (adapted from the retired ECC, listed in `NOTICE`): do not patch it against
+  an upstream that no longer exists -- fix it here directly.
 
 ## Non-negotiables, with rationale and incident
 
 | Rule                                           | Enforced by                                                                       | Why (incident)                                                                                                                                                                                                                |
 | ---------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No AI attribution; commits look human-authored | `commit_guard.py`, `no_ai_attribution_bash.py`, `no_ai_comments.py`, `commit-msg` | Cloud containers seed `Claude <noreply@anthropic.com>` as git identity; 2304015 reattributes cloud commits to the personal identity. Attribution that slips through is permanent public history.                              |
+| No AI attribution; commits look human-authored | `no_ai_attribution_bash.py`, `no_ai_comments.py`, `commit-msg`                     | Cloud containers seed `Claude <noreply@anthropic.com>` as git identity; 2304015 reattributes cloud commits to the personal identity. Attribution that slips through is permanent public history.                              |
 | No secrets, ever                               | `block_secrets.py`, ECC `pre-commit` secret scan, public-safety suite, CI         | PUBLIC repo. A leaked key is compromised the moment it is pushed. Related supply-chain lesson: the GSD npm package was compromised via token rug-pull (retired at 9ad4dc8) -- never reinstall it.                             |
 | Machine-local files never tracked              | seed-once design, public-safety "no tracked todo.md" check                        | Tracking installer-written files causes write-through corruption: the abandoned Codex mirror wrote through symlinks into the repo and orphaned `core.hooksPath`. Machine state and repo state must not share a writable file. |
 | Planning artifacts never published             | `.gitignore`, public-safety tracked-plan assertion                                | Plans and specs contain working context and operational detail; they stay local even when their implementation is public. Approval to create an artifact never implies approval to publish it.                                |
-| No emojis anywhere                             | `emoji_guard.py`, `commit_guard.py`, `commit-msg`                                 | House style (`~/.claude/CLAUDE.md`); use `[OK]` `[X]` `[WARNING]` `[INFO]`. Hook exit 2 blocks the write.                                                                                                                     |
+| No emojis anywhere                             | `emoji_guard.py`, `commit-msg`                                                    | House style (`~/.claude/CLAUDE.md`); use `[OK]` `[X]` `[WARNING]` `[INFO]`. Hook exit 2 blocks the write.                                                                                                                     |
 | Idempotent installers                          | convention + `install/install.test.sh`                                            | `update` re-runs `install.sh` on every invocation; a non-idempotent step breaks every machine on its next update.                                                                                                             |
 | Pre-launch placement for cloud plugins         | `.claude/settings.json` declaration                                               | Plugins load at CLI launch; a post-launch install is dark until next session (root cause c1c4500; final design 8d4507f). Do not "simplify" the declaration away into the SessionStart hook.                                   |
 
@@ -256,7 +252,7 @@ containers use the platform checkout):
 | Guard-hook registrations and matchers                                                  | `grep -n -A4 'matcher' claude/settings.json.tmpl`                                                                          |
 | Hook inventory                                                                         | `ls claude/hooks/ git/hooks/`                                                                                              |
 | `DOTFILES_SKIP_COMMIT_MSG_GUARD` still the commit-msg bypass                           | `grep -n 'SKIP' git/hooks/commit-msg`                                                                                      |
-| Bypass vars (named ECC_SKIP_*, retired ECC's naming)                                   | `grep -n 'ECC_SKIP' git/hooks/pre-commit git/hooks/pre-push`                                                               |
+| Bypass vars (named ECC_SKIP_*, retired ECC's naming)                                   | `grep -n 'ECC_SKIP' git/hooks/pre-commit`                                                                                  |
 | hooksPath indirection                                                                  | `git config --get core.hooksPath` (expect `~/.config/git/hooks`; EMPTY in cloud containers -- git hooks do not fire there) |
 | Seed-once settings behavior                                                            | `grep -n 'seed_machine_local_file' install/common/claude-links.sh`                                                         |
 | Cloud settings reconcile                                                               | `grep -n 'reconcile_claude_settings' bootstrap-cloud.sh`                                                                   |
@@ -268,6 +264,6 @@ Known-open as of 2026-07-02: all three original entries closed the same day --
 machine-path plugin installs verify against `installed_plugins.json`
 (`_claude_ensure_plugin` + `zsh/functions.test.sh`); machine-side auto-merge
 for `settings.json.tmpl` (`reconcile_claude_settings_file` +
-`install/claude-links.test.sh`); `pre-commit`/`pre-push` (derived from the
-retired ECC) behavioral suites and a post-checkout runtime suite
-(`git/hooks/{pre-commit,pre-push,post-checkout-runtime}.test.sh`).
+`install/claude-links.test.sh`); `pre-commit` (derived from the retired ECC)
+behavioral suite and a post-checkout runtime suite
+(`git/hooks/{pre-commit,post-checkout-runtime}.test.sh`).

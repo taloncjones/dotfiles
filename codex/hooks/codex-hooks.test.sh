@@ -503,13 +503,13 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# zsh unsplit-scalar warnings come from the same rm_guard.py hook, so they
+# zsh unsplit-scalar warnings come from the shared shell_hint.py hook, so they
 # reach Codex through its payload shapes. Warn-only: always exit 0.
-assert_rm_guard_warns() {
+assert_shell_hint_warns() {
     label="$1"
     payload="$2"
     needle="$3"
-    out=$(printf '%s' "$payload" | python3 claude/hooks/rm_guard.py 2>/dev/null)
+    out=$(printf '%s' "$payload" | python3 claude/hooks/shell_hint.py 2>/dev/null)
     hook_status=$?
     case "$out" in
         *"$needle"*) found=1 ;;
@@ -523,10 +523,10 @@ assert_rm_guard_warns() {
         FAIL=$((FAIL + 1))
     fi
 }
-assert_rm_guard_silent() {
+assert_shell_hint_silent() {
     label="$1"
     payload="$2"
-    out=$(printf '%s' "$payload" | python3 claude/hooks/rm_guard.py 2>/dev/null)
+    out=$(printf '%s' "$payload" | python3 claude/hooks/shell_hint.py 2>/dev/null)
     hook_status=$?
     if [ "$hook_status" -eq 0 ] && [ -z "$out" ]; then
         printf 'PASS  %s\n' "$label"
@@ -536,90 +536,90 @@ assert_rm_guard_silent() {
         FAIL=$((FAIL + 1))
     fi
 }
-assert_rm_guard_warns "rm guard warns on an unquoted for list scalar" \
+assert_shell_hint_warns "shell hint warns on an unquoted for list scalar" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"prs=\"1 2\"; for n in $prs; do gh pr view $n; done"}}' \
     'zsh does not word-split an unquoted $prs'
-assert_rm_guard_warns "rm guard warns on an unquoted gh argument scalar" \
+assert_shell_hint_warns "shell hint warns on an unquoted gh argument scalar" \
     '{"tool_name":"unified_exec","tool_input":{"args":{"cmd":"args=\"--title x\"; gh pr edit 5 $args"}}}' \
     'zsh does not word-split an unquoted $args'
-assert_rm_guard_warns "rm guard warns on a stored command prefix" \
+assert_shell_hint_warns "shell hint warns on a stored command prefix" \
     '{"toolName":"shell_command","toolInput":{"command":"CMD=\"git -C /tmp\"; $CMD --flag"}}' \
     '$CMD holds several words'
-assert_rm_guard_warns "rm guard warns on a stored env flag list" \
+assert_shell_hint_warns "shell hint warns on a stored env flag list" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"ENVU=\"-u A -u B\"; env $ENVU python3 x.py"}}' \
     '$ENVU holds several words'
-assert_rm_guard_silent "rm guard stays silent on literal env flags" \
+assert_shell_hint_silent "shell hint stays silent on literal env flags" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"env -u A python3 x.py"}}'
-assert_rm_guard_silent "rm guard stays silent on a quoted scalar" \
+assert_shell_hint_silent "shell hint stays silent on a quoted scalar" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"VAR=\"a b\"; gh pr edit 5 \"$VAR\""}}'
-assert_rm_guard_silent "rm guard stays silent on an explicit split scalar" \
+assert_shell_hint_silent "shell hint stays silent on an explicit split scalar" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"var=\"a b\"; git log ${=var}"}}'
-assert_rm_guard_silent "rm guard stays silent on an array expansion" \
+assert_shell_hint_silent "shell hint stays silent on an array expansion" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"arr=(a b); gh pr edit 5 \"${arr[@]}\""}}'
-assert_rm_guard_warns "rm guard keeps later lines after a shift inside arithmetic (R1)" \
+assert_shell_hint_warns "shell hint keeps later lines after a shift inside arithmetic (R1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"x=$((1 << N))\npids=\"1 2\"; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
 
-assert_rm_guard_silent "rm guard stays silent on redirect and here-string operands (R2)" \
+assert_shell_hint_silent "shell hint stays silent on redirect and here-string operands (R2)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=\"a b\"; gh pr view 5 > $v; cat <<< $v"}}'
-assert_rm_guard_silent "rm guard stays silent on an arithmetic expansion (R3)" \
+assert_shell_hint_silent "shell hint stays silent on an arithmetic expansion (R3)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"n=$((1+2)); for i in $n; do :; done; kill $n"}}'
-assert_rm_guard_silent "rm guard stays silent on a quoted variable inside a quoted substitution (R4)" \
+assert_shell_hint_silent "shell hint stays silent on a quoted variable inside a quoted substitution (R4)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=\"a b\"; gh pr view \"$(foo \"bar $v baz\")\""}}'
-assert_rm_guard_silent "rm guard stays silent on eval and declaration arguments (R5)" \
+assert_shell_hint_silent "shell hint stays silent on eval and declaration arguments (R5)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=\"a b\"; eval $v; export $v; local $v"}}'
-assert_rm_guard_silent "rm guard stays silent on a one-shot prefix assignment (R6)" \
+assert_shell_hint_silent "shell hint stays silent on a one-shot prefix assignment (R6)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"FOO=\"a b\" git log $FOO"}}'
-assert_rm_guard_silent "rm guard stays silent after a single-word reassignment (R7)" \
+assert_shell_hint_silent "shell hint stays silent after a single-word reassignment (R7)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=\"a b\"; v=one; git log $v"}}'
-assert_rm_guard_silent "rm guard stays silent on malformed input with an unmatched quote (R8)" \
+assert_shell_hint_silent "shell hint stays silent on malformed input with an unmatched quote (R8)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=`ls` ; for i in $v ; do : ; done ; echo \"oops"}}'
-assert_rm_guard_silent "rm guard stays silent on malformed input without backtick handling (R8)" \
+assert_shell_hint_silent "shell hint stays silent on malformed input without backtick handling (R8)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=\"a b\" ; for i in $v ; do : ; done ; echo \"oops"}}'
-assert_rm_guard_warns "rm guard warns on a quoted backtick value (V1)" \
+assert_shell_hint_warns "shell hint warns on a quoted backtick value (V1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"pids=\"`pgrep -f worker`\"; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard warns on an unquoted backtick value in a for list (V1)" \
+assert_shell_hint_warns "shell hint warns on an unquoted backtick value in a for list (V1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=`ls`; for i in $v; do :; done"}}' \
     'zsh does not word-split an unquoted $v'
-assert_rm_guard_warns "rm guard warns on an unquoted backtick value with a space (B1)" \
+assert_shell_hint_warns "shell hint warns on an unquoted backtick value with a space (B1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"pids=`pgrep -f worker`; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard warns on a spaced backtick value in a for list (B1)" \
+assert_shell_hint_warns "shell hint warns on a spaced backtick value in a for list (B1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=`ls -a`; for i in $v; do :; done"}}' \
     'zsh does not word-split an unquoted $v'
-assert_rm_guard_warns "rm guard warns on a spaced backtick value after a prefix pair (B1)" \
+assert_shell_hint_warns "shell hint warns on a spaced backtick value after a prefix pair (B1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"a=1 pids=`pgrep -f w`; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard warns on a spaced backtick value after an append (B1)" \
+assert_shell_hint_warns "shell hint warns on a spaced backtick value after an append (B1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"p=`a b`; p+=x; kill $p"}}' \
     'zsh does not word-split $p, so kill gets'
-assert_rm_guard_silent "rm guard stays silent on a spaced backtick value with an unmatched quote (R8)" \
+assert_shell_hint_silent "shell hint stays silent on a spaced backtick value with an unmatched quote (R8)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"v=`ls -a` ; for i in $v ; do : ; done ; echo \"oops"}}'
-assert_rm_guard_warns "rm guard ignores quoted parentheses as grouping (V2)" \
+assert_shell_hint_warns "shell hint ignores quoted parentheses as grouping (V2)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"printf \"(\"; pids=\"1 2\"; printf \")\"; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard keeps the kill warning after an apostrophe comment (C1)" \
+assert_shell_hint_warns "shell hint keeps the kill warning after an apostrophe comment (C1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"# don'"'"'t\npids=`pgrep -f worker`; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_silent "rm guard stays silent on a quoted substitution after an apostrophe comment (C1)" \
+assert_shell_hint_silent "shell hint stays silent on a quoted substitution after an apostrophe comment (C1)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"# don'"'"'t\nv=\"a b\"; gh pr view \"$(foo \"bar $v baz\")\""}}'
-assert_rm_guard_warns "rm guard ends a backtick span after an escaped backslash (C6)" \
+assert_shell_hint_warns "shell hint ends a backtick span after an escaped backslash (C6)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"pids=`printf \"1 2\" \\\\`; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard scans commands inside a backtick body (C2)" \
+assert_shell_hint_warns "shell hint scans commands inside a backtick body (C2)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"out=`true; pids=\"1 2\"; kill $pids; echo done`"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard keeps the warning after a skipped reassignment (C3)" \
+assert_shell_hint_warns "shell hint keeps the warning after a skipped reassignment (C3)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"pids=\"1 2\"; false && pids=one; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard keeps the warning after a self-copy (C4)" \
+assert_shell_hint_warns "shell hint keeps the warning after a self-copy (C4)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"pids=\"1 2\"; pids=\"$pids\"; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_warns "rm guard counts an assignment after a redirect (C5)" \
+assert_shell_hint_warns "shell hint counts an assignment after a redirect (C5)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"> /dev/null pids=\"1 2\"; kill $pids"}}' \
     'zsh does not word-split $pids, so kill gets'
-assert_rm_guard_silent "rm guard drops a heredoc after a quoted double bracket (C7)" \
+assert_shell_hint_silent "shell hint drops a heredoc after a quoted double bracket (C7)" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"echo \"[[\"; cat <<EOF\npids=\"1 2\"\nkill $pids\nEOF"}}'
 
 # Planning-artifact guard through the Codex payload shapes. A literal

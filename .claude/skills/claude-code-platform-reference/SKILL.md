@@ -194,8 +194,8 @@ no-op; exit 2 = block (PreToolUse prevents the tool call; PostToolUse
 surfaces the violation to the model); anything raised inside a hook is caught
 and exits 0 -- **fail-open by convention** so a broken hook never bricks a
 session (e.g. claude/hooks/emoji_guard.py, final `sys.exit(0)` on exception;
-same pattern in block_secrets.py, commit_guard.py). `protect_claude_md.py`
-is warn-only: it only ever exits 0 with a warning payload.
+same pattern in block_secrets.py). On exit 2 only stderr reaches the model, so a
+blocking hook must print its message there, not to stdout.
 
 **Where registered:**
 
@@ -204,9 +204,9 @@ is warn-only: it only ever exits 0 with a warning payload.
 
 | Event             | Matcher                   | Hooks                                                                      |
 | ----------------- | ------------------------- | -------------------------------------------------------------------------- |
-| PreToolUse        | `Bash`                    | commit_guard.py, no_ai_attribution_bash.py                                 |
+| PreToolUse        | `Bash`                    | no_ai_attribution_bash.py and the other Bash guards in the template       |
 | PreToolUse        | `Read\|Edit\|Write`       | block_secrets.py (segment-based matching since commit 52f807d, 2026-07-02) |
-| PreToolUse        | `Edit\|Write`             | protect_claude_md.py (warn-only)                                           |
+| PreToolUse        | `Edit\|Write`             | orch_edit_guard.py (herdr orchestrator sessions only)                      |
 | PostToolUse       | `Edit\|Write`             | emoji_guard.py, no_ai_comments.py, format_files.py (prettier)              |
 | PostToolUse       | `mcp__plugin_atlassian`   | cache_jira_url.py                                                          |
 | SessionStart      | `startup\|clear\|compact` | account_guard.py                                                           |

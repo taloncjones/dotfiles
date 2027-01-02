@@ -70,13 +70,13 @@ def main():
         # Check new_string for emojis (Edit tool)
         new_string = tool_input.get("new_string", "")
         if new_string and EMOJI_PATTERN.search(new_string):
-            print("Blocked: Emojis not allowed. Use text like [OK], [X], [WARNING] instead.")
+            print("Blocked: Emojis not allowed. Use text like [OK], [X], [WARNING] instead.", file=sys.stderr)
             sys.exit(2)
 
         # Check content for emojis (Write tool)
         content = tool_input.get("content", "")
         if content and EMOJI_PATTERN.search(content):
-            print("Blocked: Emojis not allowed. Use text like [OK], [X], [WARNING] instead.")
+            print("Blocked: Emojis not allowed. Use text like [OK], [X], [WARNING] instead.", file=sys.stderr)
             sys.exit(2)
 
         sys.exit(0)

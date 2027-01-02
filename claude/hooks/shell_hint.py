@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: warn when a shell tool call backgrounds a job with a bare `&`.
+"""PreToolUse hook: warn about a bare background `&` and common zsh pitfalls.
 
 Warn-only: always exits 0 and fails open. Runs before Claude and Codex shell
-tool calls.
+tool calls. The zsh checks are rm_guard.zsh_warnings.
 """
 
 # Required for `str | None` annotations on Python 3.9; see rm_guard.py.
@@ -103,21 +103,34 @@ def command_from(data) -> str | None:
     )
 
 
+def background_warnings(command: str) -> list[str]:
+    if "&" not in command:
+        return []
+    text = mask_quoted_ampersands(rm_guard.strip_line_comments(command))
+    tokens = rm_guard.tokenize(text)
+    index = background_index(tokens)
+    if index is None or reaped_by_wait(tokens, index):
+        return []
+    return [WARNING]
+
+
 def main() -> None:
     try:
         command = command_from(json.load(sys.stdin))
-        if not command or "&" not in command:
-            sys.exit(0)
-        text = mask_quoted_ampersands(rm_guard.strip_line_comments(command))
-        tokens = rm_guard.tokenize(text)
-        index = background_index(tokens)
-        if index is not None and not reaped_by_wait(tokens, index):
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": WARNING,
-            }}))
     except Exception:
-        pass
+        sys.exit(0)
+    warnings = []
+    # Separate, so a parser failure in one check does not hide the other.
+    for check in (background_warnings, rm_guard.zsh_warnings):
+        try:
+            warnings += check(command) if command else []
+        except Exception:
+            pass
+    if warnings:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": "\n".join(warnings),
+        }}))
     sys.exit(0)
 
 

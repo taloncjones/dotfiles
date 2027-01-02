@@ -201,68 +201,6 @@ assert_allows "allows workflow hook secret checker path" \
     claude/hooks/block_secrets.py \
     '{"tool_name":"Read","tool_input":{"file_path":"claude/hooks/block_secrets.py"}}'
 
-# push_guard.py: exit 2 (block) on history-rewriting pushes, 0 otherwise.
-assert_blocks "blocks git push --force" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}'
-assert_blocks "blocks git push -f" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -f"}}'
-assert_blocks "blocks git push --force-with-lease" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --force-with-lease"}}'
-assert_blocks "blocks trailing force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main --force"}}'
-assert_blocks "blocks bundled short force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -fu origin main"}}'
-assert_blocks "blocks quoted force flag" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push \"--force\" origin main"}}'
-assert_blocks "blocks forced refspec" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin +main"}}'
-assert_blocks "blocks git push --mirror" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push --mirror origin"}}'
-assert_blocks "blocks force push in compound command" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git fetch origin && git push --force-with-lease"}}'
-assert_blocks "blocks force push wrapped in sh -c" \
-    claude/hooks/push_guard.py \
-    "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sh -c 'git push --force'\"}}"
-assert_blocks "blocks path-qualified git force push" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"/usr/bin/git push -f origin main"}}'
-assert_blocks "blocks override hidden in unrelated env value" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"FOO=DOTFILES_ALLOW_FORCE_PUSH=1 git push origin main --force"}}'
-assert_allows "allows plain git push" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push -u origin main"}}'
-assert_allows "allows force flag in non-push segment" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main && rm -f /tmp/x"}}'
-assert_allows "allows force flag in newline-separated segment" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git push origin main\nrm -f /tmp/x"}}'
-assert_allows "allows non-push git command with -f" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"git checkout push-fix -f"}}'
-assert_allows "allows force mention in commit message" \
-    claude/hooks/push_guard.py \
-    "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git commit -m 'never push --force to main'\"}}"
-assert_allows "allows non-git command" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"rsync --force a b"}}'
-assert_allows "allows non-Bash tool" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Write","tool_input":{"file_path":"notes.md"}}'
-assert_allows "allows override prefix after user confirmation" \
-    claude/hooks/push_guard.py \
-    '{"tool_name":"Bash","tool_input":{"command":"DOTFILES_ALLOW_FORCE_PUSH=1 git push --force-with-lease"}}'
-
 # herdr_worktree_guard.py: exit 2 (block) on `herdr worktree create` lacking
 # --cwd, 0 otherwise. `worktree open` is out of scope and never blocked.
 HWG=claude/hooks/herdr_worktree_guard.py
@@ -399,7 +337,7 @@ else
 fi
 
 # Static registration: the template's PreToolUse Bash group must list the
-# guards in this exact order (the new guard last, after push_guard).
+# guards in this exact order (signer_guard last).
 # Independent of live machine state; the live drift check below is derived
 # from the template and covers reconciled machines.
 if python3 - <<'PY'
@@ -409,11 +347,8 @@ import sys
 tmpl = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 cmds = [h["command"] for e in tmpl if e.get("matcher") == "Bash" for h in e["hooks"]]
 want = [
-    "~/.claude/hooks/commit_guard.py",
     "~/.claude/hooks/no_ai_attribution_bash.py",
-    "~/.claude/hooks/push_guard.py",
     "~/.claude/hooks/herdr_worktree_guard.py",
-    "~/.claude/hooks/rm_guard.py",
     "~/.claude/hooks/shell_hint.py",
     "~/.claude/hooks/pr_post_guard.py",
     "~/.claude/hooks/orch_edit_guard.py",
@@ -457,22 +392,21 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Static registration: the Edit|Write PreToolUse group is the warn-only
-# CLAUDE.md guard followed by the orchestrator edit guard, nothing else.
+# Static registration: the Edit|Write PreToolUse group is the orchestrator
+# edit guard, nothing else.
 if python3 - <<'PY'
 import json
 import sys
 
 tmpl = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 cmds = [h["command"] for e in tmpl if e.get("matcher") == "Edit|Write" for h in e["hooks"]]
-sys.exit(0 if cmds == ["~/.claude/hooks/protect_claude_md.py",
-                        "~/.claude/hooks/orch_edit_guard.py"] else 1)
+sys.exit(0 if cmds == ["~/.claude/hooks/orch_edit_guard.py"] else 1)
 PY
 then
-    printf 'PASS  template: Edit|Write PreToolUse group pins protect_claude_md then orch_edit_guard\n'
+    printf 'PASS  template: Edit|Write PreToolUse group is orch_edit_guard only\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  template: Edit|Write PreToolUse group pins protect_claude_md then orch_edit_guard\n' >&2
+    printf 'FAIL  template: Edit|Write PreToolUse group is orch_edit_guard only\n' >&2
     FAIL=$((FAIL + 1))
 fi
 
@@ -495,9 +429,9 @@ else
 fi
 
 # Permissions floor: the template must not ask (or allow) for rm, so auto
-# mode's classifier decides scratch cleanup; must keep the force-push and
-# Jira-create ask rules; and must deny the literal root / home / .git
-# removal shapes, which block in every mode. Static: independent of live
+# mode's classifier and the built-in critical-path check decide removals; must
+# keep the mirror-push and Jira-create ask rules; and must not pre-approve
+# writes that would skip the classifier. Static: independent of live
 # machine state (the live drift check below covers reconciled machines).
 if python3 - <<'PY'
 import json
@@ -519,19 +453,16 @@ import sys
 
 p = json.load(open("claude/settings.json.tmpl"))["permissions"]
 want = [
-    "Bash(git push --force:*)",
-    "Bash(git push -f:*)",
-    "Bash(git push --force-with-lease:*)",
     "Bash(git push --mirror:*)",
     "mcp__plugin_atlassian_atlassian__createJiraIssue",
 ]
 sys.exit(0 if p["ask"] == want else 1)
 PY
 then
-    printf 'PASS  permissions: template ask list is exactly force-push plus Jira create\n'
+    printf 'PASS  permissions: template ask list is exactly mirror push plus Jira create\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  permissions: template ask list is exactly force-push plus Jira create\n' >&2
+    printf 'FAIL  permissions: template ask list is exactly mirror push plus Jira create\n' >&2
     FAIL=$((FAIL + 1))
 fi
 if python3 - <<'PY'
@@ -542,18 +473,58 @@ p = json.load(open("claude/settings.json.tmpl"))["permissions"]
 sys.exit(0 if p["deny"] == [] else 1)
 PY
 then
-    printf 'PASS  permissions: template deny floor is empty (rm_guard.py replaces it)\n'
+    printf 'PASS  permissions: template deny floor is empty\n'
     PASS=$((PASS + 1))
 else
-    printf 'FAIL  permissions: template deny floor is empty (rm_guard.py replaces it)\n' >&2
+    printf 'FAIL  permissions: template deny floor is empty\n' >&2
     FAIL=$((FAIL + 1))
 fi
+
+if python3 - <<'PY'
+import json
+import sys
+
+d = json.load(open("claude/settings.json.tmpl"))
+allow = d["permissions"]["allow"]
+writes = ("git push", "git checkout", "git branch:", "git stash:", "git worktree:", "git remote:",
+          "find:", "gh api", "gh pr:", "gh pr merge", "gh pr comment", "gh pr ready", "gh repo:",
+          "gh run:", "gh issue:", "gh workflow:", "gh workflow run")
+bad = [r for r in allow if r.startswith(tuple("Bash(" + w for w in writes))]
+auto = d["autoMode"]
+ok = not bad and list(auto) == ["allow"] and auto["allow"][0] == "$defaults" and len(auto["allow"]) == 2
+sys.exit(0 if ok else 1)
+PY
+then
+    printf 'PASS  permissions: template leaves git and gh writes to the classifier, with $defaults kept\n'
+    PASS=$((PASS + 1))
+else
+    printf 'FAIL  permissions: template leaves git and gh writes to the classifier, with $defaults kept\n' >&2
+    FAIL=$((FAIL + 1))
+fi
+
+# On exit 2 only stderr reaches the model.
+assert_reason_on_stderr() {
+    printf '%s' "$3" | "$2" >/dev/null 2>/tmp/claude-hook-test.err || true
+    if grep -q '^Blocked: ' /tmp/claude-hook-test.err; then
+        printf 'PASS  %s\n' "$1"
+        PASS=$((PASS + 1))
+    else
+        printf 'FAIL  %s\n' "$1" >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
+assert_reason_on_stderr "emoji guard explains the block on stderr" claude/hooks/emoji_guard.py \
+    "$(printf '%b' '{"tool_name":"Write","tool_input":{"file_path":"src/app.py","content":"\360\237\230\200"}}')"
+assert_reason_on_stderr "comment guard explains the block on stderr" claude/hooks/no_ai_comments.py \
+    "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"src/app.py\",\"content\":\"# Generated by ${ATTRIBUTION_SUBJECT}\"}}"
 
 # rm_guard.py: runs the real hook (not a rule-model simulation) against the
 # catastrophic shapes a literal deny-floor pattern cannot express (finding
 # F1: glob-under-root/home/.git, system paths, compound commands, variable
 # targets) and against the harmless scratch-cleanup shapes it must not block.
 RMG=claude/hooks/rm_guard.py
+SHH=claude/hooks/shell_hint.py
+SHH_W='[WARNING] shell_hint: a bare & leaves a background job running after this tool call returns, so a later call can start a duplicate; use run_in_background on the Bash tool (in Codex, keep a running exec_command session) instead.'
 # Mostly-synthetic paths, not real directories -- the hook is pure string
 # logic for every check except the git-worktree-root branch (N3 below),
 # which stats `<cwd>/.git` and so needs a real temp directory. Deliberately
@@ -772,7 +743,8 @@ rmg_denies_with "deny text D2 after a do keyword" "$(rmg_payload 'for x in 1; do
 rmg_denies_with "deny text D1 via Codex payload shape" \
     '{"tool_name":"exec_command","tool_input":{"cmd":"rm -f \"$RUN_DIR/seat.pid\"","workdir":"/Users/rmg-test-user/proj"}}' "$RMG_D1"
 
-# Warn-only zsh pitfall checks: one additionalContext JSON on stdout, exit 0.
+# Warn-only zsh pitfall checks, printed by shell_hint.py: one additionalContext
+# JSON on stdout, exit 0.
 rmg_json_payload() {
     # Linux caps one argv entry at 131072 bytes, so a large command goes in on stdin.
     if [ "${#1}" -gt 65536 ]; then
@@ -1022,7 +994,7 @@ rmg_warns() {
     payload="$2"
     expected="$3"
     rc=0
-    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$RMG" 2>/dev/null) || rc=$?
+    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$SHH" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": sys.argv[2]}} else 1)' "$out" "$expected"; then
         printf 'PASS  rmg: %s\n' "$label"
         PASS=$((PASS + 1))
@@ -1035,7 +1007,7 @@ rmg_silent() {
     label="$1"
     payload="$2"
     rc=0
-    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$RMG" 2>/dev/null) || rc=$?
+    out=$(printf '%s' "$payload" | HOME="$RMG_HOME" "$SHH" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
         printf 'PASS  rmg: %s\n' "$label"
         PASS=$((PASS + 1))
@@ -1044,9 +1016,9 @@ rmg_silent() {
         FAIL=$((FAIL + 1))
     fi
 }
-rmg_w1() { printf '[WARNING] rm_guard: $%s holds several words, but zsh does not word-split an unquoted variable, so it runs as one command name; write the command and its flags literally.' "$1"; }
-rmg_w2() { printf '[WARNING] rm_guard: zsh reads $%s:%s as the :%s modifier on $%s, not as a literal colon; write ${%s}:%s to keep the colon.' "$1" "$2" "$2" "$1" "$1" "$2"; }
-RMG_W3='[WARNING] rm_guard: zsh ties the variable path to PATH, so a loop variable named path replaces PATH and later commands are not found; rename it (for example p or file).'
+rmg_w1() { printf '[WARNING] shell_hint: $%s holds several words, but zsh does not word-split an unquoted variable, so it runs as one command name; write the command and its flags literally.' "$1"; }
+rmg_w2() { printf '[WARNING] shell_hint: zsh reads $%s:%s as the :%s modifier on $%s, not as a literal colon; write ${%s}:%s to keep the colon.' "$1" "$2" "$2" "$1" "$1" "$2"; }
+RMG_W3='[WARNING] shell_hint: zsh ties the variable path to PATH, so a loop variable named path replaces PATH and later commands are not found; rename it (for example p or file).'
 
 rmg_warns "warn W1 stored prefix" "$(rmg_json_payload 'E="env -u A -u B"; $E python3 x.py')" "$(rmg_w1 E)"
 rmg_warns "warn W1 stored prefix as env argument" "$(rmg_json_payload 'ENVU="-u A -u B"; env $ENVU python3 x.py')" "$(rmg_w1 ENVU)"
@@ -1080,9 +1052,11 @@ rmg_silent "silent for path inside quoted text" "$(rmg_json_payload 'git commit 
 rmg_silent "silent stored prefix inside bash -c" "$(rmg_json_payload "bash -c 'E=\"env -u A\"; \$E true'")"
 rmg_silent 'silent $HOME:/x' "$(rmg_json_payload 'echo $HOME:/x')"
 
-rmg_wk() { printf '[WARNING] rm_guard: zsh does not word-split $%s, so kill gets every PID in it as one argument, refuses it, and the processes keep running; write kill ${=%s}, or collect the PIDs in an array (%s+=($!)) and write kill "${%s[@]}".' "$1" "$1" "$1" "$1"; }
+rmg_wk() { printf '[WARNING] shell_hint: zsh does not word-split $%s, so kill gets every PID in it as one argument, refuses it, and the processes keep running; write kill ${=%s}, or collect the PIDs in an array (%s+=($!)) and write kill "${%s[@]}".' "$1" "$1" "$1" "$1"; }
 
-rmg_warns "kill unquoted accumulated string" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids="$pids $!"; done; kill $pids 2>/dev/null')" "$(rmg_wk pids)"
+rmg_warns "the background-job line comes before the zsh lines" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids="$pids $!"; done; kill $pids 2>/dev/null')" "$SHH_W
+$(rmg_wk pids)"
+rmg_warns "kill unquoted accumulated string" "$(rmg_json_payload 'for i in 1 2; do pids="$pids $!"; done; kill $pids 2>/dev/null')" "$(rmg_wk pids)"
 rmg_warns "kill -9 of a command substitution" "$(rmg_json_payload 'pids=$(pgrep -f busy); kill -9 $pids')" "$(rmg_wk pids)"
 rmg_warns "kill -- of a braced quoted substitution" "$(rmg_json_payload 'pids="$(jobs -p)"; kill -- ${pids}')" "$(rmg_wk pids)"
 rmg_warns "kill quoted scalar via sudo /bin/kill -s TERM" "$(rmg_json_payload 'p="1 2"; sudo /bin/kill -s TERM "$p"')" "$(rmg_wk p)"
@@ -1096,14 +1070,14 @@ rmg_silent 'kill ${=pids}' "$(rmg_json_payload 'pids="1 2"; kill ${=pids}')"
 rmg_silent 'kill $=pids' "$(rmg_json_payload 'pids="1 2"; kill $=pids')"
 rmg_silent 'kill "${pids[@]}" of an array' "$(rmg_json_payload 'pids=(); pids+=($!); kill "${pids[@]}"')"
 rmg_silent 'kill $pids of an array' "$(rmg_json_payload 'pids=(1 2); kill $pids')"
-rmg_silent 'kill single PID from $!' "$(rmg_json_payload 'sleep 9 & pid=$!; kill $pid')"
+rmg_silent 'kill single PID from $!' "$(rmg_json_payload 'pid=$!; kill $pid')"
 rmg_silent "kill literal PID" "$(rmg_json_payload 'kill 12345')"
 rmg_silent "kill variable not assigned in the command" "$(rmg_json_payload 'kill $pids')"
 rmg_silent "kill check skips pkill" "$(rmg_json_payload 'pat="busy loop"; pkill -f "$pat"')"
 rmg_silent "kill check skips a multi-word variable outside kill" "$(rmg_json_payload 'pids="1 2"; echo $pids')"
 rmg_silent "kill inside bash -c" "$(rmg_json_payload "bash -c 'p=\"1 2\"; kill \$p'")"
 
-rmg_wu() { printf '[WARNING] rm_guard: zsh does not word-split an unquoted $%s, so it reaches the command as one word and a for loop over it runs once; write "$%s" if one word is meant, or split it with an array (%s=(a b), then "${%s[@]}"), ${=%s}, literal words, or a bash heredoc.' "$1" "$1" "$1" "$1" "$1"; }
+rmg_wu() { printf '[WARNING] shell_hint: zsh does not word-split an unquoted $%s, so it reaches the command as one word and a for loop over it runs once; write "$%s" if one word is meant, or split it with an array (%s=(a b), then "${%s[@]}"), ${=%s}, literal words, or a bash heredoc.' "$1" "$1" "$1" "$1" "$1"; }
 NL='
 '
 
@@ -1124,7 +1098,7 @@ rmg_warns "unsplit name reported by kill warns once" "$(rmg_json_payload 'pids="
 rmg_warns "unsplit name reported by W1 warns once" "$(rmg_json_payload 'E="env -u A"; $E true; printf %s $E')" "$(rmg_w1 E)"
 
 rmg_warns "kill of a multiline command substitution" "$(rmg_json_payload "pids=\$(${NL}pgrep -f worker${NL})${NL}kill \$pids")" "$(rmg_wk pids)"
-rmg_warns "kill of a += accumulation" "$(rmg_json_payload 'for i in 1 2; do sleep 9 & pids+=" $!"; done; kill $pids')" "$(rmg_wk pids)"
+rmg_warns "kill of a += accumulation" "$(rmg_json_payload 'for i in 1 2; do pids+=" $!"; done; kill $pids')" "$(rmg_wk pids)"
 
 rmg_warns "heredoc marker inside quotes keeps later lines" "$(rmg_json_payload "printf \"%s\" \"<<EOF\"${NL}pids=\"1 2\"; kill \$pids")" "$(rmg_wk pids)"
 rmg_warns "heredoc marker inside a comment keeps later lines" "$(rmg_json_payload "# <<EOF${NL}pids=\"1 2\"; kill \$pids")" "$(rmg_wk pids)"
@@ -1187,8 +1161,6 @@ rmg_warns "redirect before an assignment keeps the warning (C5)" "$(rmg_json_pay
 rmg_silent "quoted double bracket before a heredoc keeps heredoc detection (C7)" "$(rmg_json_payload "echo \"[[\"; cat <<EOF${NL}pids=\"1 2\"${NL}kill \$pids${NL}EOF")"
 
 # shell_hint.py: warn-only advisory for a bare background `&`.
-SHH=claude/hooks/shell_hint.py
-SHH_W='[WARNING] shell_hint: a bare & leaves a background job running after this tool call returns, so a later call can start a duplicate; use run_in_background on the Bash tool (in Codex, keep a running exec_command session) instead.'
 shh_payload() {
     python3 -c 'import json,sys; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))' "$1"
 }
@@ -1837,11 +1809,8 @@ pre = json.load(open("claude/settings.json.tmpl"))["hooks"]["PreToolUse"]
 ours = [e for e in pre if e.get("matcher") == "Bash|Edit|Write"]
 bash = [h["command"] for e in pre if e.get("matcher") == "Bash" for h in e["hooks"]]
 want_bash = [
-    "~/.claude/hooks/commit_guard.py",
     "~/.claude/hooks/no_ai_attribution_bash.py",
-    "~/.claude/hooks/push_guard.py",
     "~/.claude/hooks/herdr_worktree_guard.py",
-    "~/.claude/hooks/rm_guard.py",
     "~/.claude/hooks/shell_hint.py",
     "~/.claude/hooks/pr_post_guard.py",
     "~/.claude/hooks/orch_edit_guard.py",

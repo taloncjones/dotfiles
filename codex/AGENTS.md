@@ -45,7 +45,7 @@ of the toolchain, and do not reinstall any variant.
 ## Enforcement Layers
 
 - Codex PreToolUse hooks block selected unsafe shell/file payloads
-- Global git hooks enforce commit and push checks across Claude, Codex, and manual terminal use
+- Global git hooks enforce commit checks across Claude, Codex, and manual terminal use
 - Claude-specific statusline, slash commands, agents, and lifecycle hooks are not copied wholesale into Codex
 - Prefer git hooks for policies that must apply outside a single agent runtime
 

@@ -18,7 +18,6 @@
       "Bash(head:*)",
       "Bash(tail:*)",
       "Bash(tree:*)",
-      "Bash(find:*)",
       "Bash(grep:*)",
       "Bash(wc:*)",
       "Bash(test -f:*)",
@@ -26,29 +25,37 @@
       "Bash(git log:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",
-      "Bash(git branch:*)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch --list:*)",
+      "Bash(git branch -a)",
+      "Bash(git branch -vv)",
       "Bash(git ls-tree:*)",
       "Bash(git submodule status:*)",
-      "Bash(git submodule update:*)",
-      "Bash(git fetch:*)",
-      "Bash(git checkout:*)",
-      "Bash(git stash:*)",
-      "Bash(git worktree:*)",
+      "Bash(git fetch)",
+      "Bash(git fetch origin)",
+      "Bash(git fetch --prune)",
+      "Bash(git fetch --prune origin)",
+      "Bash(git fetch origin --prune)",
+      "Bash(git fetch --all)",
+      "Bash(git fetch --all --prune)",
+      "Bash(git stash list:*)",
+      "Bash(git stash show:*)",
+      "Bash(git worktree list:*)",
       "Bash(git rev-list:*)",
       "Bash(git rev-parse:*)",
       "Bash(git show:*)",
       "Bash(git merge-base:*)",
       "Bash(git ls-files:*)",
-      "Bash(git remote:*)",
-      "Bash(gh pr merge:*)",
-      "Bash(gh workflow run:*)",
-      "Bash(gh pr comment:*)",
-      "Bash(gh pr ready:*)",
+      "Bash(git remote -v)",
+      "Bash(git remote get-url:*)",
       "Bash(git describe:*)",
       "Bash(git shortlog:*)",
       "Bash(git blame:*)",
       "Bash(git for-each-ref:*)",
-      "Bash(git symbolic-ref:*)",
+      "Bash(git symbolic-ref HEAD)",
+      "Bash(git symbolic-ref --short HEAD)",
+      "Bash(git symbolic-ref refs/remotes/origin/HEAD)",
+      "Bash(git symbolic-ref --short refs/remotes/origin/HEAD)",
       "Bash(git name-rev:*)",
       "Bash(git config --get:*)",
       "Bash(git config --list:*)",
@@ -56,13 +63,20 @@
       "Bash(git commit:*)",
       "Bash(git rebase --continue:*)",
       "Bash(git rebase --abort:*)",
-      "Bash(git push:*)",
-      "Bash(gh api:*)",
-      "Bash(gh pr:*)",
-      "Bash(gh repo:*)",
-      "Bash(gh run:*)",
-      "Bash(gh issue:*)",
-      "Bash(gh workflow:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr status:*)",
+      "Bash(gh repo view:*)",
+      "Bash(gh repo list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run watch:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh workflow view:*)",
+      "Bash(gh workflow list:*)",
       "Bash(gh search:*)",
       "Bash(gh status:*)",
       "Bash(jq:*)",
@@ -162,13 +176,16 @@
     ],
     "deny": [],
     "ask": [
-      "Bash(git push --force:*)",
-      "Bash(git push -f:*)",
-      "Bash(git push --force-with-lease:*)",
       "Bash(git push --mirror:*)",
       "mcp__plugin_atlassian_atlassian__createJiraIssue"
     ],
     "defaultMode": "auto"
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Herdr director PR work: a session launched as the herdr director (claude --agent director) may, in a repository checked out under ~/Git/personal or a herdr worktree of one, run gh pr merge --squash --match-head-commit, gh pr ready, gh pr comment and gh workflow run for a pull request of a task it dispatched, and, once that pull request is merged, git push origin --delete for its head branch. The user has given a standing merge order for personal repositories: merging there needs no human approval once the director's merge-ready check has passed for that head. This does not cover --admin, --auto, or any repository outside ~/Git/personal."
+    ]
   },
   "hooks": {
     "PreToolUse": [
@@ -177,23 +194,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "~/.claude/hooks/commit_guard.py"
-          },
-          {
-            "type": "command",
             "command": "~/.claude/hooks/no_ai_attribution_bash.py"
           },
           {
             "type": "command",
-            "command": "~/.claude/hooks/push_guard.py"
-          },
-          {
-            "type": "command",
             "command": "~/.claude/hooks/herdr_worktree_guard.py"
-          },
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/rm_guard.py"
           },
           {
             "type": "command",
@@ -229,10 +234,6 @@
       {
         "matcher": "Edit|Write",
         "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/protect_claude_md.py"
-          },
           {
             "type": "command",
             "command": "~/.claude/hooks/orch_edit_guard.py"

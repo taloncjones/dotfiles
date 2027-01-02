@@ -11,7 +11,7 @@ edit-in-file knobs. Each entry names the consumer (file + function), the
 default, the effect, and its class -- production, test-only, internal, or
 emergency-bypass. Verified against the working tree on 2026-07-02.
 
-[WARNING] The bypass variables (`DOTFILES_SKIP_COMMIT_MSG_GUARD`, `ECC_SKIP_GIT_HOOKS`, `ECC_SKIP_PRECOMMIT`, `ECC_SKIP_PREPUSH` -- named for the retired ECC, whose hooks they still gate) exist for
+[WARNING] The bypass variables (`DOTFILES_SKIP_COMMIT_MSG_GUARD`, `ECC_SKIP_GIT_HOOKS`, `ECC_SKIP_PRECOMMIT` -- the ECC names are named for the retired ECC, whose hooks they still gate) exist for
 emergencies (a hook itself is broken, or you are committing the fix to a hook
 that blocks its own diff). They are not a normal-workflow tool: routing around
 the guard hooks to land content they would block violates the repo's change
@@ -95,18 +95,15 @@ All consumed by scripts in `git/hooks/` (active via
 | Var                                     | Consumer                                                              | Default | Effect                                                                                                                                                           | Class                    |
 | --------------------------------------- | --------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | `DOTFILES_SKIP_COMMIT_MSG_GUARD`        | `git/hooks/commit-msg` (first check)                                  | `0`     | `=1` skips the attribution/emoji commit-message guard for one commit: `DOTFILES_SKIP_COMMIT_MSG_GUARD=1 git commit ...`                                          | emergency-bypass         |
-| `ECC_SKIP_GIT_HOOKS`                    | `git/hooks/pre-commit` AND `git/hooks/pre-push` (first check in each) | `0`     | `=1` skips BOTH hooks (derived from the retired ECC: secret scan pre-commit, verification pre-push)                                                              | emergency-bypass         |
+| `ECC_SKIP_GIT_HOOKS`                    | `git/hooks/pre-commit` (first check)                                  | `0`     | `=1` skips the pre-commit secret scan (derived from the retired ECC); same effect as the next row                                                                | emergency-bypass         |
 | `ECC_SKIP_PRECOMMIT` (retired-ECC name) | `git/hooks/pre-commit`                                                | `0`     | `=1` skips only pre-commit                                                                                                                                       | emergency-bypass         |
-| `ECC_SKIP_PREPUSH` (retired-ECC name)   | `git/hooks/pre-push`                                                  | `0`     | `=1` skips only pre-push                                                                                                                                         | emergency-bypass         |
 | `GSD_HOOK_REPAIR`                       | `git/hooks/post-checkout`                                             | `0`     | `=1` = maintenance mode: replaces wrong-shape `.todos` / `.planning/*` entries in a worktree with the canonical symlinks to main. Without it the hook only WARNs | production (maintenance) |
 | `GSD_HOOK_ISOLATE`                      | `git/hooks/post-checkout`                                             | `0`     | `=1` = workspace mode: converts leftover maintenance symlinks (writes would leak to main) into per-worktree copies seeded from main                              | production (maintenance) |
-| `ECC_PREPUSH_AUDIT` (retired-ECC name)  | `git/hooks/pre-push`                                                  | `0`     | `=1` adds a dependency audit (`npm audit --omit=dev` or equivalent for the detected package manager) to the pre-push verification flow                           | production (opt-in)      |
 
-File-based gates (no env var, retired-ECC naming): a `.ecc-hooks-disable` or `.git/ecc-hooks-disable` file in a repo disables pre-commit and pre-push for
-that repo entirely. Same bypass caveat as above. Both hooks self-skip when the
+File-based gates (no env var, retired-ECC naming): a `.ecc-hooks-disable` or `.git/ecc-hooks-disable` file in a repo disables pre-commit for
+that repo entirely. Same bypass caveat as above. The hook self-skips when the
 repo is not a work tree. The `rg`-absence self-skip (with a printed notice)
-exists ONLY in `git/hooks/commit-msg`; `pre-push` never invokes `rg`, and
-[WARNING] `pre-commit`'s secret scan silently finds NOTHING when `rg` is
+exists ONLY in `git/hooks/commit-msg`; [WARNING] `pre-commit`'s secret scan silently finds NOTHING when `rg` is
 missing (the `rg` call sits inside an if-condition with stderr discarded) --
 silent degradation, not a documented skip.
 
@@ -261,7 +258,7 @@ shells; if unset, substitute your checkout path -- canonical machine path
 
 ```bash
 # Whole-catalog sweep: ALL-CAPS tokens consumed by repo scripts. NO extension
-# filter -- the git hooks (git/hooks/{commit-msg,pre-commit,pre-push,post-checkout})
+# filter -- the git hooks (git/hooks/{commit-msg,pre-commit,post-checkout})
 # and the bin/ scripts are extensionless and would be silently skipped by
 # --include='*.sh'-style filters.
 grep -rn -oE '\$\{?[A-Z][A-Z0-9_]{2,}\}?' \
@@ -278,9 +275,8 @@ grep -rn 'CLAUDE_CODE_REMOTE' . --exclude-dir=.git
 
 # Bypass gates still where documented (ECC_* names survive only here; ECC itself is retired)
 grep -n 'DOTFILES_SKIP_COMMIT_MSG_GUARD' git/hooks/commit-msg
-grep -n 'ECC_SKIP' git/hooks/pre-commit git/hooks/pre-push  # retired-ECC naming
+grep -n 'ECC_SKIP' git/hooks/pre-commit  # retired-ECC naming
 grep -n 'GSD_HOOK_REPAIR\|GSD_HOOK_ISOLATE' git/hooks/post-checkout
-grep -n 'ECC_PREPUSH_AUDIT' git/hooks/pre-push  # retired-ECC naming
 
 # Flags still as documented
 grep -n 'no-plugins' bootstrap-cloud.sh

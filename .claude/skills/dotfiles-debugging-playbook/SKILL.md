@@ -209,25 +209,14 @@ claude-code-platform-reference):
 
 | Hook                                  | Fires on                 | Blocks when                                                                                                                                                                                                 |
 | ------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `commit_guard.py`                     | Bash `git commit`        | Message contains claude/anthropic/copilot/gpt terms, AI co-author/generated-with lines, or emojis                                                                                                           |
 | `no_ai_attribution_bash.py`           | Bash                     | AI attribution in bash-driven writes                                                                                                                                                                        |
 | `block_secrets.py`                    | Read/Edit/Write          | Path is `.env*`, key material, or has a `credentials`/`secrets` segment. Segment-based matching (commit 52f807d) -- it previously blocked innocent paths like `secrets_manager/util.py` via substring match |
 | `emoji_guard.py`, `no_ai_comments.py` | Edit/Write (PostToolUse) | Emojis / AI comments in file content                                                                                                                                                                        |
-| `protect_claude_md.py`                | Edit/Write               | Warn-only (never blocks)                                                                                                                                                                                    |
-
-Reading `commit_guard.py` behavior before deciding what to do:
-
-- The `<scope>:` prefix is stripped before term matching, so
-  `claude: Fix hooks` is a LEGAL commit message; "claude" in the body is not.
-- Commands containing `/.claude/` are exempted entirely (config commits).
 
 When is a bypass legitimate? Almost never. Decision rule:
 
 - Blocked for AI attribution or emoji: NOT legitimate -- reword. These are the
   repo's non-negotiables (claude/global-instructions.md "Strict Rules").
-- Blocked for a prohibited term used descriptively (e.g. a commit about the
-  claude() wrapper body text): reword to keep the term in the scope prefix or
-  out of the message; put detail in the PR body.
 - `block_secrets.py` blocking a genuinely innocent path: since 52f807d this
   should not happen; if it does, treat it as a hook bug -- fix the hook (with
   its test in `claude/hooks/claude-hooks.test.sh`), do not disable it.
@@ -325,7 +314,7 @@ ls -ld /path/to/main/.todos                  # main must actually have .todos/
 | Symlinks broken after moving the main checkout        | Hydration symlinks are ABSOLUTE paths to main (known limit #4 in the hook header)                                                           | Re-run in each worktree with `GSD_HOOK_REPAIR=1`                                                      |
 
 [WARNING] Coverage gap: `git/hooks/post-checkout.test.sh` is static-shape-only.
-The `pre-commit`/`pre-push` hooks in the same dir, derived from the retired ECC, have their own behavioral suites (see dotfiles-validation-and-qa); do
+The `pre-commit` hook in the same dir, derived from the retired ECC, has its own behavioral suite (see dotfiles-validation-and-qa); do
 not assume `post-checkout.test.sh` alone covers live hook behavior here.
 
 ## Discriminating-experiment discipline
