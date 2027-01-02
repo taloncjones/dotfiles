@@ -170,14 +170,14 @@ restores the Claude layer:
    paste into the environment's Setup script field (pre-launch,
    filesystem-snapshotted; repo is public, no GitHub grant needed):
 
+   [WARNING] Not on an environment shared by other repositories or project
+   threads: use the short-rules Setup script in the root `CLAUDE.md` ("Cloud
+   sessions") there.
+
    ```bash
    git clone https://github.com/taloncjones/dotfiles "$HOME/dotfiles" 2>/dev/null || git -C "$HOME/dotfiles" pull
    "$HOME/dotfiles/bootstrap-cloud.sh"
    ```
-
-   [WARNING] Not on an environment shared by other repositories or project
-   threads: use the short-rules Setup script in the root `CLAUDE.md` ("Cloud
-   sessions") there.
 
    Checkpoint: `[bootstrap-cloud] OK: installed <id>` per plugin, then
    `[bootstrap-cloud] Done.` A `!! FAILED` line names the exact recovery

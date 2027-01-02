@@ -12,7 +12,7 @@ declared plugin) is retired (2026-09), so no plugin loads in a cloud session
 any more and the plugin-parity gates described here no longer apply. The
 non-plugin parts of this runbook (assets, settings, git identity) remain
 current. Every phase ends in a measurable gate -- success is `cloud-doctor.sh`
-exit 0 on session 1, never "looks fine".
+ending in `cloud-doctor: all checks passed.` on session 1, never "looks fine".
 
 [WARNING] Front-loaded fences -- these are settled incidents, do not re-fight them
 (full narratives: dotfiles-failure-archaeology; verify any hash with
@@ -74,7 +74,8 @@ Phase 3.
 line, final line `cloud-doctor: all checks passed.`, exit 0. It checks, in
 order: symlinked assets, machine-local `settings.json` with `account_guard.py`
 in SessionStart, both plugin ids in `installed_plugins.json`, git author not
-the platform default, python3/node on PATH.
+the platform default, python3/node on PATH. The final line `cloud-doctor: short
+rules only` also exits 0 but does not pass this gate: the full layer is missing.
 
 If any `[X]` -> run `"$CLAUDE_PROJECT_DIR/bootstrap-cloud.sh"` once, re-run the
 doctor. If it still fails -> dotfiles-debugging-playbook.
@@ -133,8 +134,9 @@ disables signing; fence 2304015). Platform default still present -> re-run
 bootstrap-cloud (`reattribute_git_identity` only overrides the platform
 default; a real identity is never clobbered).
 
-Gate to pass Phase 0: cloud-doctor exit 0. Historical only: this phase used
-to also require a retired Superpowers skill to be invocable; no plugin is
+Gate to pass Phase 0: cloud-doctor ends in
+`cloud-doctor: all checks passed.`, not just exit 0. Historical only: this
+phase used to also require a retired Superpowers skill to be invocable; no plugin is
 installed in a cloud session any more, so that check no longer applies.
 
 Baseline (2026-07-02, fresh session-1 dotfiles-repo container, NO Setup
@@ -361,7 +363,7 @@ reattributed git author) needs the option 2 Setup script in its environment.
 
 Rollout gate, per repo: open a genuinely FRESH environment on that repo (new
 environment, not a resumed one) and pass the Phase 0 checklist -- cloud-doctor
-exit 0 (if the Setup script placed the full layer) or, minimum bar for
+all checks passed (if the Setup script placed the full layer) or, minimum bar for
 declaration-only repos, step 0.4 plus one plugin skill invocable in session 1.
 
 ## Phase 3 -- parity gaps to close
@@ -442,8 +444,9 @@ Every campaign change lands through the normal gates -- no side doors:
    `.claude/hooks/session-start.sh` is proven in a GENUINELY FRESH cloud
    environment (create a new environment; a resumed snapshot proves nothing
    about cold start) before the PR is declared done.
-4. Definition of done: `cloud-doctor.sh` exit 0 on SESSION 1 of that fresh
-   environment, with a plugin skill invoked successfully in that same session.
+4. Definition of done: `cloud-doctor.sh` ends in `cloud-doctor: all checks
+   passed.` on SESSION 1 of that fresh environment, with a plugin skill
+   invoked successfully in that same session.
    "Looks fine", green exit codes, and install-command output are not
    evidence (fences f91d7d2, 722c653).
 
